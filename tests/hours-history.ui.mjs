@@ -66,7 +66,7 @@ try {
       if (width < 600) {
         if (!await page.locator('.history-table').isHidden()) throw new Error(`${width}px 手机仍显示宽表格`)
         const labels = await restore.locator('dt').allTextContents()
-        if (labels.join(',') !== '日期,类型,课时,备注,操作人') throw new Error(`${width}px 手机流水字段缺失`)
+        if (labels.join(',') !== '日期,类型,课时类型,课时,备注,操作人') throw new Error(`${width}px 手机流水字段缺失`)
         if (await restore.evaluate(card => card.scrollWidth > card.clientWidth + 2)) throw new Error(`${width}px 手机流水卡需要横向滚动`)
       } else if (width === 768) {
         const layout = await page.locator('.history-table').evaluate(table => ({
@@ -76,7 +76,7 @@ try {
         }))
         if (layout.scrolls || layout.tableWidth < layout.containerWidth - 2) throw new Error(`iPad 课时表未用满可用宽度：${JSON.stringify(layout)}`)
       }
-      await page.locator('.filter-bar .n-select').click()
+      await page.locator('.filter-bar .n-select').first().click()
       await page.locator('.n-base-select-option').filter({ hasText: '还原' }).click()
       if (await rows.count() !== 1 || !await rows.first().getByText('撤销点名还原').isVisible()) throw new Error(`${width}px 类型筛选错误`)
 
@@ -85,7 +85,7 @@ try {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await rows.first().waitFor({ state: 'visible' })
       await page.getByRole('heading', { name: '安安 - 课时记录' }).waitFor({ state: 'visible' })
-      await page.locator('.filter-bar .n-select').click()
+      await page.locator('.filter-bar .n-select').first().click()
       await page.locator('.n-base-select-option').filter({ hasText: '扣除' }).click()
       await page.getByText('该类型暂无课时记录').waitFor({ state: 'visible' })
       studentStatus = 'active'

@@ -12,10 +12,13 @@ test('enrollment dates round-trip, preserve on partial edits, clear, and reject 
     if (sql.includes('GET_LOCK') || sql.includes('RELEASE_LOCK')) return [[{ acquired: 1 }]]
     if (sql.startsWith('SELECT id FROM students WHERE')) return [[]]
     if (sql.startsWith('INSERT INTO students')) {
+      const batch = !sql.includes('gift_total_hours')
+      const offset = batch ? 0 : 1
       const row = {
         id: params[0], name: params[1], phone: params[2], age: params[3], remark: params[4],
-        total_hours: params[5], used_hours: 0, status: 'active', created_by: params[6],
-        creator_id: params[7], is_test: params[8], enrollment_stage: params[9], enrollment_date: params[10]
+        total_hours: params[5], gift_total_hours: batch ? 0 : params[6], used_hours: 0, status: 'active',
+        created_by: params[6 + offset], creator_id: params[7 + offset], is_test: params[8 + offset],
+        enrollment_stage: params[9 + offset], enrollment_date: params[10 + offset]
       }
       students.set(row.id, row)
       return [{ affectedRows: 1 }]

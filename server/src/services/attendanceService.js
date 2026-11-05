@@ -5,6 +5,13 @@ import { listOccurrences, acquireScheduleLock, closeScheduleConnection } from '.
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
 const idsOf = value => typeof value === 'string' ? JSON.parse(value) : (value || [])
+function normalizeGiftStudentIds(value, studentIds) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) fail('赠送课时名单无效')
+  const unique = [...new Set(value)]
+  if (unique.some(id => !studentIds.includes(id))) fail('赠送课时名单只能包含本次出勤学生')
+  return unique
+}
 function validateHours(value) {
   const hours = Number(value)
   if (!['number', 'string'].includes(typeof value) || String(value).trim() === ''
@@ -19,7 +26,7 @@ function formatAttendance(row) {
     ...row, date: formatDate(row.date), courseId: row.course_id,
     originalDate: row.original_date ? formatDate(row.original_date) : null,
     startTime: row.start_time_snapshot || null, endTime: row.end_time_snapshot || null,
-    studentIds: idsOf(row.student_ids), hoursDeducted: Number(row.hours_deducted),
+    studentIds: idsOf(row.student_ids), giftStudentIds: idsOf(row.gift_student_ids), hoursDeducted: Number(row.hours_deducted),
     originalStudentIds: idsOf(row.original_student_ids || row.student_ids),
     recordedBy: row.recorded_by, teachingTeacherId: row.teaching_teacher_id || null, isTest: !!row.is_test,
     courseName: row.course_name_snapshot || '', teacherName: row.teacher_name_snapshot || '',
@@ -67,6 +74,8 @@ export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoid
 
 export async function create(data, teacherScope, user) {
   if (!Array.isArray(data.studentIds) || !data.studentIds.length || new Set(data.studentIds).size !== data.studentIds.length) fail('请选择有效的正式课程学生')
+  const giftStudentIds = normalizeGiftStudentIds(data.giftStudentIds, data.studentIds)
+  const giftSet = new Set(giftStudentIds)
   const requestedHours = data.hoursDeducted === undefined ? undefined : validateHours(data.hoursDeducted)
   const conn = await pool.getConnection()
   let locked = false
@@ -93,18 +102,21 @@ export async function create(data, teacherScope, user) {
     if (duplicates.length) fail('该课次已经点名', 409)
     const id = generateId()
     await conn.execute(
-      `INSERT INTO attendance (id, course_id, date, original_date, student_ids, hours_deducted, recorded_by, is_test,
+      `INSERT INTO attendance (id, course_id, date, original_date, student_ids, gift_student_ids, hours_deducted, recorded_by, is_test,
        course_name_snapshot, teacher_name_snapshot, student_names_snapshot, original_student_ids,
-       start_time_snapshot, end_time_snapshot, teaching_teacher_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, data.courseId, data.date, occurrence.originalDate, JSON.stringify(data.studentIds), hours, teacherScope || null,
+       start_time_snapshot, end_time_snapshot, teaching_teacher_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, data.courseId, data.date, occurrence.originalDate, JSON.stringify(data.studentIds), JSON.stringify(giftStudentIds), hours, teacherScope || null,
        (data.isTest || courseRows[0].is_test) ? 1 : 0, occurrence.name, occurrence.teacherName,
        JSON.stringify(studentNames), JSON.stringify(data.studentIds), occurrence.startTime, occurrence.endTime, occurrence.teacherId]
     )
     for (const studentId of data.studentIds) {
-      await conn.execute('UPDATE students SET used_hours = used_hours + ? WHERE id = ?', [hours, studentId])
+      const isGift = giftSet.has(studentId)
+      const column = isGift ? 'gift_used_hours' : 'used_hours'
+      await conn.execute(`UPDATE students SET ${column} = ${column} + ? WHERE id = ?`, [hours, studentId])
       await conn.execute(
-        'INSERT INTO hour_records (id, student_id, type, hours, remark, related_id, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [generateId(), studentId, 'deduct', hours, '点名扣除', id, user.username, (data.isTest || courseRows[0].is_test) ? 1 : 0]
+        'INSERT INTO hour_records (id, student_id, type, hours_type, hours, remark, related_id, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [generateId(), studentId, 'deduct', isGift ? 'gift' : 'normal', hours,
+          isGift ? '点名扣除（集训课时赠）' : '点名扣除', id, user.username, (data.isTest || courseRows[0].is_test) ? 1 : 0]
       )
     }
     const [rows] = await conn.execute('SELECT * FROM attendance WHERE id = ?', [id])
@@ -129,24 +141,29 @@ async function reverse(attendanceId, studentIdsToRemove, teacherScope, user) {
     if (record.voided_at) fail('该点名已撤销', 409)
     if (teacherScope && record.recorded_by !== teacherScope) fail('只能撤销自己记录的点名', 403)
     const current = idsOf(record.student_ids)
+    const giftSet = new Set(idsOf(record.gift_student_ids))
     if (studentIdsToRemove !== null && !Array.isArray(studentIdsToRemove)) fail('撤销名单无效')
     const requested = studentIdsToRemove || current
     if (requested.some(id => !current.includes(id))) fail('选择的学生已不在当前点名记录中，请刷新后重试', 409)
     const valid = [...new Set(requested)]
     if (!valid.length) fail('没有可撤销的学生')
     for (const studentId of valid) {
-      await conn.execute('UPDATE students SET used_hours = GREATEST(0, used_hours - ?) WHERE id = ?', [record.hours_deducted, studentId])
+      const isGift = giftSet.has(studentId)
+      const column = isGift ? 'gift_used_hours' : 'used_hours'
+      await conn.execute(`UPDATE students SET ${column} = GREATEST(0, ${column} - ?) WHERE id = ?`, [record.hours_deducted, studentId])
       await conn.execute(
-        'INSERT INTO hour_records (id, student_id, type, hours, remark, related_id, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [generateId(), studentId, 'restore', record.hours_deducted, '撤销点名还原', attendanceId, user?.username || teacherScope || 'admin', record.is_test || 0]
+        'INSERT INTO hour_records (id, student_id, type, hours_type, hours, remark, related_id, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [generateId(), studentId, 'restore', isGift ? 'gift' : 'normal', record.hours_deducted, '撤销点名还原', attendanceId,
+          user?.username || teacherScope || 'admin', record.is_test || 0]
       )
       await conn.execute('INSERT INTO attendance_reversals (id, attendance_id, student_id, hours) VALUES (?, ?, ?, ?)',
         [generateId(), attendanceId, studentId, record.hours_deducted])
     }
     const remaining = current.filter(id => !valid.includes(id))
+    const remainingGift = [...giftSet].filter(id => !valid.includes(id))
     await conn.execute(
-      'UPDATE attendance SET student_ids = ?, voided_at = ? WHERE id = ?',
-      [JSON.stringify(remaining), remaining.length ? null : new Date(), attendanceId]
+      'UPDATE attendance SET student_ids = ?, gift_student_ids = ?, voided_at = ? WHERE id = ?',
+      [JSON.stringify(remaining), JSON.stringify(remainingGift), remaining.length ? null : new Date(), attendanceId]
     )
     await conn.commit()
   } catch (error) {

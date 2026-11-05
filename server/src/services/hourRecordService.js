@@ -5,6 +5,7 @@ function formatRecord(row) {
   return {
     ...row,
     hours: Number(row.hours),
+    hoursType: row.hours_type || 'normal',
     studentId: row.student_id,
     relatedId: row.related_id,
     createdAt: formatDateTime(row.created_at)

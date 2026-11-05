@@ -37,9 +37,15 @@
         <div class="student-list">
           <div class="list-header">
             <span>学生名单</span>
-            <div class="quick-actions">
-              <OfficeButton type="button" class="btn btn-text" @click="selectAll">全选</OfficeButton>
-              <OfficeButton type="button" class="btn btn-text" @click="deselectAll">取消全选</OfficeButton>
+            <div class="list-actions">
+              <label class="global-gift">
+                <input type="checkbox" v-model="allGift" />
+                全部使用集训课时（赠）
+              </label>
+              <div class="quick-actions">
+                <OfficeButton type="button" class="btn btn-text" @click="selectAll">全选</OfficeButton>
+                <OfficeButton type="button" class="btn btn-text" @click="deselectAll">取消全选</OfficeButton>
+              </div>
             </div>
           </div>
           <div class="students">
@@ -47,8 +53,22 @@
               <input type="checkbox" :value="student.id" v-model="checkedStudents" />
               <div class="student-info">
                 <span class="student-name">{{ student.name }}</span>
-                <span class="student-hours" :class="{ 'hours-negative': getRemainingHours(student) < 0, 'hours-low': isInsufficient(student) && getRemainingHours(student) >= 0 }">{{ formatRemaining(student) }}</span>
+                <span class="student-hours">
+                  <span class="pool-value" :class="{ 'pool-active': !isGiftStudent(student.id), 'pool-negative': normalRemaining(student) < 0 }">正常 {{ formatPoolRemaining(normalRemaining(student)) }}</span>
+                  <span class="pool-sep">·</span>
+                  <span class="pool-value" :class="{ 'pool-active': isGiftStudent(student.id), 'gift-active': isGiftStudent(student.id), 'pool-negative': giftRemaining(student) < 0 }">赠 {{ formatPoolRemaining(giftRemaining(student)) }}</span>
+                </span>
               </div>
+              <button
+                type="button"
+                class="gift-toggle"
+                :class="{ 'is-gift': isGiftStudent(student.id) }"
+                :aria-pressed="isGiftStudent(student.id)"
+                :title="isGiftStudent(student.id) ? '当前扣集训课时（赠），点击改为正常课时' : '当前扣正常课时，点击改为集训课时（赠）'"
+                @click.prevent.stop="toggleGiftStudent(student.id)"
+              >
+                {{ isGiftStudent(student.id) ? '集训赠课' : '正常课时' }}
+              </button>
               <span class="check-mark" v-if="checkedStudents.includes(student.id)">✓</span>
             </label>
           </div>
@@ -56,6 +76,7 @@
 
         <div class="deduct-info">
           <span>将扣除 <strong>{{ selectedCourse.hoursPerClass ?? 1 }}</strong> 课时/人</span>
+          <span>正常课时 <strong>{{ normalStudentCount }}</strong> 人 · <span class="gift-strong">集训课时（赠）{{ giftStudentCount }} 人</span></span>
           <span>共 <strong>{{ checkedStudents.length * (selectedCourse.hoursPerClass ?? 1) }}</strong> 课时</span>
         </div>
 
@@ -71,6 +92,7 @@
           <div class="confirm-info">
             <p>课程：<strong>{{ selectedCourse?.name }}</strong></p>
             <p>出勤学生：<strong>{{ checkedStudents.length }}</strong> 人</p>
+            <p>正常课时：<strong>{{ normalStudentCount }}</strong> 人　集训课时（赠）：<strong>{{ giftStudentCount }}</strong> 人</p>
           </div>
           <div class="attendance-hours">
             <label for="attendance-hours">本次扣除课时（每人）</label>
@@ -86,7 +108,7 @@
           <div class="confirm-warning" v-if="insufficientStudents.length > 0">
             <p>⚠️ 以下学生课时不足，扣除后余额将为负数：</p>
             <ul class="insufficient-list">
-              <li v-for="s in insufficientStudents" :key="s.id">{{ s.name }}（{{ s.remaining }}）</li>
+              <li v-for="s in insufficientStudents" :key="s.id">{{ s.name }}<template v-if="s.isGift">（集训赠课）</template>（{{ s.remaining }}）</li>
             </ul>
           </div>
           <div class="modal-actions">
@@ -173,6 +195,7 @@
               <div class="history-row">
                 <span class="history-students">{{ record.voidedAt ? '原出勤' : '出勤' }}: {{ (record.voidedAt ? record.originalStudentIds : record.studentIds).map(id => record.studentNamesSnapshot?.[id] || getStudentNames([id])).join('、') }}</span>
                 <span class="history-hours">{{ record.voidedAt ? '已撤销并还原' : `扣除 ${record.hoursDeducted ?? 1} 课时/人` }}</span>
+                <span v-if="!record.voidedAt && (record.giftStudentIds || []).length" class="history-gift">含赠送 {{ record.giftStudentIds.length }} 人</span>
               </div>
             </div>
             <OfficeButton class="btn btn-text delete-btn" @click="openDeleteModal(record)" v-if="!record.voidedAt && canDeleteRecord(record)">撤销</OfficeButton>
@@ -261,10 +284,33 @@ function closeMonthDropdown(e) {
 
 const checkedStudents = ref([])
 const courseStudents = ref([])
+const giftStudentIds = ref([])
 const showConfirmModal = ref(false)
 const attendanceHours = ref(1)
 const validAttendanceHours = computed(() => Number.isFinite(attendanceHours.value)
   && attendanceHours.value >= 0.5 && attendanceHours.value <= 999.5 && attendanceHours.value % 0.5 === 0)
+
+const allGift = computed({
+  get: () => courseStudents.value.length > 0 && courseStudents.value.every(s => giftStudentIds.value.includes(s.id)),
+  set: value => { giftStudentIds.value = value ? courseStudents.value.map(s => s.id) : [] }
+})
+const normalStudentCount = computed(() => checkedStudents.value.filter(id => !giftStudentIds.value.includes(id)).length)
+const giftStudentCount = computed(() => checkedStudents.value.filter(id => giftStudentIds.value.includes(id)).length)
+
+function isGiftStudent(id) {
+  return giftStudentIds.value.includes(id)
+}
+
+function setGiftStudent(id, gift) {
+  const next = new Set(giftStudentIds.value)
+  if (gift) next.add(id)
+  else next.delete(id)
+  giftStudentIds.value = [...next]
+}
+
+function toggleGiftStudent(id) {
+  setGiftStudent(id, !isGiftStudent(id))
+}
 
 // 选择性删除相关
 const showDeleteModal = ref(false)
@@ -275,20 +321,27 @@ const deleteCheckedStudents = ref([])
 const insufficientStudents = computed(() => validAttendanceHours.value ? checkedStudents.value
   .map(id => courseStudents.value.find(s => s.id === id))
   .filter(s => s && getRemainingHours(s) < attendanceHours.value)
-  .map(s => ({ id: s.id, name: s.name, remaining: formatRemainingShort(s) })) : [])
+  .map(s => ({ id: s.id, name: s.name, isGift: isGiftStudent(s.id), remaining: formatRemainingShort(s) })) : [])
 
 function adjustAttendanceHours(delta) {
   if (submitting.value || !validAttendanceHours.value) return
   attendanceHours.value = Math.min(999.5, Math.max(0.5, attendanceHours.value + delta))
 }
 
-function getRemainingHours(student) {
-  return (student.totalHours || 0) - (student.usedHours || 0)
+function normalRemaining(student) {
+  return Number(student.totalHours || 0) - Number(student.usedHours || 0)
 }
 
-function formatRemaining(student) {
-  const r = getRemainingHours(student)
-  return r < 0 ? `欠 ${Math.abs(r)} 课时` : `剩余 ${r} 课时`
+function giftRemaining(student) {
+  return Number(student.giftTotalHours || 0) - Number(student.giftUsedHours || 0)
+}
+
+function formatPoolRemaining(value) {
+  return value < 0 ? `欠${Math.abs(value)}` : String(value)
+}
+
+function getRemainingHours(student) {
+  return isGiftStudent(student.id) ? giftRemaining(student) : normalRemaining(student)
 }
 
 function formatRemainingShort(student) {
@@ -373,6 +426,7 @@ async function loadOccurrencesForDate() {
   selectedCourseId.value = ''
   courseStudents.value = []
   checkedStudents.value = []
+  giftStudentIds.value = []
   try {
     const rows = await getCourseOccurrences(date, date)
     if (requestId !== occurrenceRequestId) return
@@ -498,6 +552,7 @@ function loadCourseStudents() {
     .filter(Boolean)
     .filter(s => s.status === 'active')
   checkedStudents.value = [...courseStudents.value.map(s => s.id)]
+  giftStudentIds.value = []
 }
 
 function selectAll() {
@@ -540,19 +595,23 @@ async function submitAttendance() {
 
     // 记录点名（后端会自动扣课时）
     const attendedIds = [...checkedStudents.value]
+    const attendedGiftIds = attendedIds.filter(id => giftStudentIds.value.includes(id))
     const record = await addAttendance({
       courseId: freshCourse.courseId,
       date: selectedDate.value,
       originalDate: freshCourse.originalDate,
       studentIds: attendedIds,
+      giftStudentIds: attendedGiftIds,
       hoursDeducted
     })
 
     // 写入已完成，后续读取失败不能再把点名提示为失败。
     showConfirmModal.value = false
-    students.value = students.value.map(student => attendedIds.includes(student.id)
-      ? { ...student, usedHours: Number(student.usedHours || 0) + Number(record.hoursDeducted ?? hoursDeducted) }
-      : student)
+    students.value = students.value.map(student => {
+      if (!attendedIds.includes(student.id)) return student
+      const field = attendedGiftIds.includes(student.id) ? 'giftUsedHours' : 'usedHours'
+      return { ...student, [field]: Number(student[field] || 0) + Number(record.hoursDeducted ?? hoursDeducted) }
+    })
     let refreshFailed = false
     try { students.value = await getStudents() || [] }
     catch { refreshFailed = true }
@@ -561,6 +620,7 @@ async function submitAttendance() {
 
     loadCourseStudents()
     checkedStudents.value = []
+    giftStudentIds.value = []
     if (refreshFailed) toast.warning('点名已成功，学生资料刷新失败，请稍后重试')
     else if (historyError.value) toast.warning('点名已成功，点名记录刷新失败，请稍后重试')
     else toast.success('点名成功！已扣除对应课时。')
@@ -606,9 +666,12 @@ async function confirmDeleteStudents() {
     )
     // 撤销写入已完成；资料刷新失败时不可提示“删除失败”并诱导重复提交。
     showDeleteModal.value = false
-    students.value = students.value.map(student => removedIds.includes(student.id)
-      ? { ...student, usedHours: Number(student.usedHours || 0) - Number(targetRecord.hoursDeducted ?? 1) }
-      : student)
+    const giftIds = targetRecord.giftStudentIds || []
+    students.value = students.value.map(student => {
+      if (!removedIds.includes(student.id)) return student
+      const field = giftIds.includes(student.id) ? 'giftUsedHours' : 'usedHours'
+      return { ...student, [field]: Math.max(0, Number(student[field] || 0) - Number(targetRecord.hoursDeducted ?? 1)) }
+    })
     await loadHistory()
     let refreshFailed = false
     try { students.value = await getStudents() || [] }
@@ -635,6 +698,7 @@ async function confirmDeleteStudents() {
 .attendance {
   max-width: 800px;
   margin: 0 auto;
+  --color-gift: #af52de;
 }
 
 .page-header {
@@ -725,10 +789,40 @@ async function confirmDeleteStudents() {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 12px;
   font-size: 14px;
   font-weight: 500;
   color: var(--color-text-secondary);
+}
+
+.list-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.global-gift {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(175, 82, 222, 0.1);
+  color: var(--color-gift);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.global-gift input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--color-gift);
 }
 
 .quick-actions {
@@ -761,14 +855,32 @@ async function confirmDeleteStudents() {
   background: rgba(179, 79, 80, 0.08);
 }
 
-.hours-low {
-  color: var(--color-danger) !important;
-  font-weight: 500;
+.student-hours {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
-.hours-negative {
-  color: var(--color-danger) !important;
-  font-weight: 700;
+.pool-value {
+  color: var(--color-text-secondary);
+}
+
+.pool-value.pool-active {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.pool-value.gift-active {
+  color: var(--color-gift);
+}
+
+.pool-value.pool-negative {
+  color: var(--color-danger);
+}
+
+.pool-sep {
+  margin: 0 5px;
+  color: var(--color-border);
 }
 
 .student-item input {
@@ -799,9 +911,64 @@ async function confirmDeleteStudents() {
   font-weight: 600;
 }
 
+.gift-toggle {
+  flex-shrink: 0;
+  min-width: 100px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1.5px solid var(--color-border);
+  background: #fff;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: var(--transition);
+  -webkit-tap-highlight-color: transparent;
+  white-space: nowrap;
+}
+
+.gift-toggle:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.gift-toggle:active {
+  transform: scale(0.97);
+}
+
+.gift-toggle.is-gift {
+  background: var(--color-gift);
+  border-color: var(--color-gift);
+  color: #fff;
+}
+
+.gift-toggle.is-gift:hover {
+  background: #9d3fd0;
+  color: #fff;
+}
+
+.gift-strong {
+  color: var(--color-gift);
+  font-weight: 600;
+}
+
+.history-gift {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(175, 82, 222, 0.12);
+  color: var(--color-gift);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .deduct-info {
   display: flex;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 16px;
   background: var(--color-bg-secondary);
   border-radius: var(--radius-md);
@@ -1200,6 +1367,32 @@ async function confirmDeleteStudents() {
     flex-direction: column;
     align-items: center;
     gap: 8px;
+  }
+  .list-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .list-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .global-gift {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .student-item {
+    gap: 8px;
+    padding: 12px 10px;
+  }
+  .gift-toggle {
+    min-width: 96px;
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 12px;
+  }
+  .check-mark {
+    display: none;
   }
   .filter-group {
     flex-wrap: nowrap;
