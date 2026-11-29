@@ -82,12 +82,14 @@ app.delete(`${API_PREFIX}/admin/test-data`, verifyToken, requireRole('admin'), a
       LEFT JOIN courses c ON a.course_id = c.id`
     const hourRecordWhere = 'h.is_test = 1 OR s.is_test = 1 OR a.is_test = 1 OR c.is_test = 1'
     const [balances] = await conn.execute(`SELECT h.student_id,
-      SUM(CASE h.type WHEN 'add' THEN -h.hours WHEN 'subtract' THEN h.hours ELSE 0 END) AS total_delta,
-      SUM(CASE h.type WHEN 'deduct' THEN -h.hours WHEN 'restore' THEN h.hours ELSE 0 END) AS used_delta
+      SUM(CASE WHEN h.hours_type = 'gift' THEN 0 ELSE CASE h.type WHEN 'add' THEN -h.hours WHEN 'subtract' THEN h.hours ELSE 0 END END) AS total_delta,
+      SUM(CASE WHEN h.hours_type = 'gift' THEN 0 ELSE CASE h.type WHEN 'deduct' THEN -h.hours WHEN 'restore' THEN h.hours ELSE 0 END END) AS used_delta,
+      SUM(CASE WHEN h.hours_type = 'gift' THEN CASE h.type WHEN 'add' THEN -h.hours WHEN 'subtract' THEN h.hours ELSE 0 END ELSE 0 END) AS gift_total_delta,
+      SUM(CASE WHEN h.hours_type = 'gift' THEN CASE h.type WHEN 'deduct' THEN -h.hours WHEN 'restore' THEN h.hours ELSE 0 END ELSE 0 END) AS gift_used_delta
       ${hourRecordJoins} WHERE s.is_test = 0 AND (${hourRecordWhere}) GROUP BY h.student_id`)
     for (const row of balances) await conn.execute(
-      'UPDATE students SET total_hours = total_hours + ?, used_hours = used_hours + ? WHERE id = ?',
-      [Number(row.total_delta), Number(row.used_delta), row.student_id]
+      'UPDATE students SET total_hours = total_hours + ?, used_hours = used_hours + ?, gift_total_hours = gift_total_hours + ?, gift_used_hours = gift_used_hours + ? WHERE id = ?',
+      [Number(row.total_delta), Number(row.used_delta), Number(row.gift_total_delta), Number(row.gift_used_delta), row.student_id]
     )
     await conn.execute(`DELETE h ${hourRecordJoins} WHERE ${hourRecordWhere}`)
     await conn.execute(`DELETE h FROM course_handovers h LEFT JOIN courses c ON h.course_id = c.id

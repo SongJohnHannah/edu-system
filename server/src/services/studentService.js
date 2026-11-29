@@ -73,6 +73,8 @@ function formatStudent(row) {
     ...student,
     totalHours: Number(row.total_hours),
     usedHours: Number(row.used_hours),
+    giftTotalHours: Number(row.gift_total_hours || 0),
+    giftUsedHours: Number(row.gift_used_hours || 0),
     createdBy: row.created_by,
     creatorId: row.creator_id,
     enrollmentStage: row.enrollment_stage,
@@ -124,6 +126,7 @@ export async function create(data) {
   assertStudentFieldLengths(name, phone)
   const age = normalizedAge(data.age)
   const totalHours = initialHours(data.totalHours)
+  const giftTotalHours = initialHours(data.giftTotalHours ?? 0)
   const enrollmentStage = initialEnrollmentStage(data.enrollmentStage)
   const enrollmentDate = normalizedEnrollmentDate(data.enrollmentDate)
   const conn = await pool.getConnection()
@@ -142,9 +145,9 @@ export async function create(data) {
 
     const id = generateId()
     await conn.execute(
-      `INSERT INTO students (id, name, phone, age, remark, total_hours, used_hours, status, created_by, creator_id, is_test, enrollment_stage, enrollment_date)
-       VALUES (?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?, ?, ?)`,
-      [id, name, phone, age, data.remark || '', totalHours,
+      `INSERT INTO students (id, name, phone, age, remark, total_hours, used_hours, gift_total_hours, gift_used_hours, status, created_by, creator_id, is_test, enrollment_stage, enrollment_date)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, 'active', ?, ?, ?, ?, ?)`,
+      [id, name, phone, age, data.remark || '', totalHours, giftTotalHours,
        data.createdBy || 'admin', data.creatorId || null, data.isTest ? 1 : 0, enrollmentStage, enrollmentDate]
     )
     const [rows] = await conn.execute('SELECT * FROM students WHERE id = ?', [id])
@@ -185,7 +188,9 @@ export async function update(id, data) {
       throw Object.assign(new Error('无效的报名阶段'), { status: 400 })
     }
     if ((data.totalHours !== undefined && Number(data.totalHours) !== Number(s.total_hours)) ||
-        (data.usedHours !== undefined && Number(data.usedHours) !== Number(s.used_hours))) {
+        (data.usedHours !== undefined && Number(data.usedHours) !== Number(s.used_hours)) ||
+        (data.giftTotalHours !== undefined && Number(data.giftTotalHours) !== Number(s.gift_total_hours)) ||
+        (data.giftUsedHours !== undefined && Number(data.giftUsedHours) !== Number(s.gift_used_hours))) {
       throw Object.assign(new Error('课时变更请使用加减课时操作'), { status: 400 })
     }
 
@@ -310,18 +315,21 @@ function validateManualHours(value) {
   return hours
 }
 
-export async function addHours(id, hours, remark, operator, teacherScope = null) {
+export async function addHours(id, hours, remark, operator, teacherScope = null, hoursType = 'normal') {
   hours = validateManualHours(hours)
+  const isGift = hoursType === 'gift'
+  if (hoursType !== 'normal' && !isGift) throw Object.assign(new Error('无效的课时类型'), { status: 400 })
+  const column = isGift ? 'gift_total_hours' : 'total_hours'
   const conn = await pool.getConnection()
   try {
     await conn.beginTransaction()
     const [students] = await conn.execute('SELECT created_by, creator_id, status FROM students WHERE id = ? FOR UPDATE', [id])
     assertWriteAccess(students[0], teacherScope)
-    await conn.execute('UPDATE students SET total_hours = total_hours + ? WHERE id = ?', [hours, id])
+    await conn.execute(`UPDATE students SET ${column} = ${column} + ? WHERE id = ?`, [hours, id])
     const recordId = generateId()
     await conn.execute(
-      'INSERT INTO hour_records (id, student_id, type, hours, remark, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, (SELECT is_test FROM students WHERE id = ?))',
-      [recordId, id, 'add', hours, remark || '手动添加', operator || 'manual', id]
+      'INSERT INTO hour_records (id, student_id, type, hours_type, hours, remark, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT is_test FROM students WHERE id = ?))',
+      [recordId, id, 'add', isGift ? 'gift' : 'normal', hours, remark || (isGift ? '手动添加（集训课时赠）' : '手动添加'), operator || 'manual', id]
     )
     const [rows] = await conn.execute('SELECT * FROM students WHERE id = ?', [id])
     const result = rows[0] ? formatStudent(rows[0]) : null
@@ -335,18 +343,21 @@ export async function addHours(id, hours, remark, operator, teacherScope = null)
   }
 }
 
-export async function subtractHours(id, hours, remark, operator, teacherScope = null) {
+export async function subtractHours(id, hours, remark, operator, teacherScope = null, hoursType = 'normal') {
   hours = validateManualHours(hours)
+  const isGift = hoursType === 'gift'
+  if (hoursType !== 'normal' && !isGift) throw Object.assign(new Error('无效的课时类型'), { status: 400 })
+  const column = isGift ? 'gift_total_hours' : 'total_hours'
   const conn = await pool.getConnection()
   try {
     await conn.beginTransaction()
     const [students] = await conn.execute('SELECT created_by, creator_id, status FROM students WHERE id = ? FOR UPDATE', [id])
     assertWriteAccess(students[0], teacherScope)
-    await conn.execute('UPDATE students SET total_hours = total_hours - ? WHERE id = ?', [hours, id])
+    await conn.execute(`UPDATE students SET ${column} = ${column} - ? WHERE id = ?`, [hours, id])
     const recordId = generateId()
     await conn.execute(
-      'INSERT INTO hour_records (id, student_id, type, hours, remark, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, (SELECT is_test FROM students WHERE id = ?))',
-      [recordId, id, 'subtract', hours, remark || '手动减少', operator || 'manual', id]
+      'INSERT INTO hour_records (id, student_id, type, hours_type, hours, remark, operator, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT is_test FROM students WHERE id = ?))',
+      [recordId, id, 'subtract', isGift ? 'gift' : 'normal', hours, remark || (isGift ? '手动减少（集训课时赠）' : '手动减少'), operator || 'manual', id]
     )
     const [rows] = await conn.execute('SELECT * FROM students WHERE id = ?', [id])
     const result = rows[0] ? formatStudent(rows[0]) : null

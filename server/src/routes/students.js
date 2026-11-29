@@ -67,7 +67,7 @@ router.post('/:id/add-hours', filterByTeacher, async (req, res, next) => {
   try {
     await studentService.verifyAccess(req.params.id, req.teacherScope)
     const student = await studentService.addHours(
-      req.params.id, req.body.hours, req.body.remark, req.user.username, req.teacherScope
+      req.params.id, req.body.hours, req.body.remark, req.user.username, req.teacherScope, req.body.hoursType
     )
     res.json(student)
   } catch (err) { next(err) }
@@ -77,7 +77,7 @@ router.post('/:id/subtract-hours', filterByTeacher, async (req, res, next) => {
   try {
     await studentService.verifyAccess(req.params.id, req.teacherScope)
     const student = await studentService.subtractHours(
-      req.params.id, req.body.hours, req.body.remark, req.user.username, req.teacherScope
+      req.params.id, req.body.hours, req.body.remark, req.user.username, req.teacherScope, req.body.hoursType
     )
     res.json(student)
   } catch (err) { next(err) }

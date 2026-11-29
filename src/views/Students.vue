@@ -46,16 +46,14 @@
         <thead>
           <tr>
             <th>姓名</th>
-            <th>年龄</th>
             <th>联系电话</th>
-            <th>报名阶段</th><th>录入人</th>
             <th>总课时</th>
             <th>已用课时</th>
             <th class="sortable" @click="toggleSort">
               剩余课时
               <span class="sort-icon">{{ sortOrder === 'asc' ? '↑' : '↓' }}</span>
             </th>
-            <th>入学时间</th>
+            <th title="赠送课时剩余（总赠送 − 已用）">集训课时（赠）</th>
             <th title="按当前月份与入学月份之差计算">已入学月数</th>
             <th>状态</th>
             <th>操作</th>
@@ -64,14 +62,11 @@
         <tbody>
           <tr v-for="student in filteredStudents" :key="student.id" :class="{ 'row-deleted': student.status === 'deleted' || student.status === 'quit' }">
             <td><OfficeButton class="btn btn-text" @click="detailStudent = student">{{ student.name }}</OfficeButton></td>
-            <td>{{ student.age || '-' }}</td>
             <td>{{ student.phone || '-' }}</td>
-            <td>{{ student.enrollmentStage === 'pending' ? '待报名' : '已报名' }}</td>
-            <td>{{ creatorName(student) }}</td>
             <td>{{ student.totalHours }}</td>
             <td>{{ student.usedHours || 0 }}</td>
             <td>{{ (student.totalHours || 0) - (student.usedHours || 0) }}</td>
-            <td class="enrollment-date">{{ student.enrollmentDate || '未填写' }}</td>
+            <td :class="{ 'gift-negative': giftRemaining(student) < 0 }">{{ giftRemaining(student) }}</td>
             <td class="enrollment-months">{{ enrollmentMonthsText(student) }}</td>
             <td>
               <div class="status-badges">
@@ -113,7 +108,7 @@
       <div class="mobile-card" v-for="student in filteredStudents" :key="student.id" :class="{ 'card-deleted': student.status === 'deleted' || student.status === 'quit' }">
         <div class="mobile-card-sticky">
           <button class="mobile-name" type="button" @click="openMobileStudent(student, $event)">{{ student.name }}</button>
-          <span class="mobile-creator">{{ student.enrollmentStage === 'pending' ? '待报名' : '已报名' }} · {{ creatorName(student) }}<template v-if="student.enrollmentStage !== 'pending' && getHoursStatusText(student) !== '正常'"> · {{ getHoursStatusText(student) }}</template></span>
+          <span class="mobile-creator" v-if="getHoursStatusText(student) !== '正常'">{{ getHoursStatusText(student) }}</span>
           <div class="mobile-right-info">
             <span class="mobile-remaining" :class="getHoursStatusClass(student)">{{ (student.totalHours || 0) - (student.usedHours || 0) }} 课时</span>
             <span class="badge mobile-status-badge" :class="getStudentStatusClass(student)" @click="student.status !== 'deleted' && canEdit(student) && openStatusMenu(student)">
@@ -122,8 +117,11 @@
           </div>
         </div>
         <div class="mobile-enrollment-date">
-          <span>入学时间：{{ student.enrollmentDate || '未填写' }}</span>
+          <span>联系电话：{{ student.phone || '-' }}</span>
+          <span>总课时：{{ student.totalHours || 0 }}</span>
+          <span>已用课时：{{ student.usedHours || 0 }}</span>
           <span class="enrollment-months">已入学月数：{{ enrollmentMonthsText(student) }}</span>
+          <span :class="{ 'gift-negative': giftRemaining(student) < 0 }">集训课时（赠）：{{ giftRemaining(student) }}</span>
         </div>
         <div class="mobile-card-actions">
           <template v-if="student.status !== 'deleted'">
@@ -202,11 +200,30 @@
             />
             <span class="form-hint" v-if="editingStudent">初始课时不可修改，可通过"加课"功能增加课时</span>
           </div>
+          <div class="form-group" v-if="!editingStudent">
+            <label>集训课时（赠）</label>
+            <OfficeInput
+              type="number"
+              class="input"
+              v-model.number="form.giftTotalHours"
+              min="0"
+              step="0.5"
+              placeholder="请输入赠送课时数"
+            />
+            <span class="form-hint">可选，后续可在课时详情页调整</span>
+          </div>
           <div class="form-group">
             <label>备注</label>
             <OfficeInput type="textarea" class="input" v-model="form.remark" rows="2" placeholder="特殊情况说明"></OfficeInput>
           </div>
-          <div class="form-group"><label>报名阶段</label><NSelect v-model:value="form.enrollmentStage" :options="enrollmentOptions" /></div>
+          <div class="form-group">
+            <label>报名阶段</label>
+            <NSelect v-model:value="form.enrollmentStage" :options="enrollmentOptions" />
+          </div>
+          <div class="form-group" v-if="editingStudent">
+            <label>录入人</label>
+            <div class="readonly-value">{{ creatorName(editingStudent) }}</div>
+          </div>
           <div class="modal-actions">
             <OfficeButton type="button" class="btn btn-secondary" @click="closeModal">取消</OfficeButton>
             <OfficeButton type="submit" class="btn btn-primary" :disabled="submitting">{{ submitting ? '保存中...' : '保存' }}</OfficeButton>
@@ -273,11 +290,26 @@
             <span class="info-value">{{ hoursStudent?.name }}</span>
           </div>
           <div class="info-row">
-            <span class="info-label">当前剩余</span>
-            <span class="info-value">{{ hoursStudent ? (hoursStudent.totalHours || 0) - (hoursStudent.usedHours || 0) : 0 }} 课时</span>
+            <span class="info-label">正常剩余</span>
+            <span class="info-value">{{ hoursStudent ? normalRemaining(hoursStudent) : 0 }} 课时</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">赠送剩余</span>
+            <span class="info-value" :class="{ 'gift-negative': hoursStudent && giftRemaining(hoursStudent) < 0 }">{{ hoursStudent ? giftRemaining(hoursStudent) : 0 }} 课时</span>
           </div>
         </div>
         <form @submit.prevent="saveAddHours" @input.capture="captureHoursInput">
+          <div class="form-group">
+            <label>课时类型 *</label>
+            <div class="hours-type-options">
+              <button type="button" class="hours-type-btn" :class="{ active: addHoursForm.hoursType === 'normal' }" @click="addHoursForm.hoursType = 'normal'">
+                <span class="type-label">正常课时</span>
+              </button>
+              <button type="button" class="hours-type-btn gift" :class="{ active: addHoursForm.hoursType === 'gift', 'type-gift': addHoursForm.hoursType === 'gift' }" @click="addHoursForm.hoursType = 'gift'">
+                <span class="type-label">集训课时（赠）</span>
+              </button>
+            </div>
+          </div>
           <div class="form-group">
             <label>操作类型 *</label>
             <div class="hours-type-options">
@@ -420,6 +452,7 @@ const form = ref({
   phone: '',
   age: null,
   totalHours: 0,
+  giftTotalHours: 0,
   remark: '',
   enrollmentStage: 'enrolled',
   enrollmentDate: ''
@@ -431,6 +464,7 @@ const batchDefaultHours = ref(0)
 
 const addHoursForm = ref({
   type: 'add',
+  hoursType: 'normal',
   hours: 1,
   remark: ''
 })
@@ -532,6 +566,14 @@ function getStudentStatusText(student) {
 }
 
 // 课时状态（自动计算）
+function giftRemaining(student) {
+  return Number(student.giftTotalHours || 0) - Number(student.giftUsedHours || 0)
+}
+
+function normalRemaining(student) {
+  return Number(student?.totalHours || 0) - Number(student?.usedHours || 0)
+}
+
 function getHoursStatusClass(student) {
   if (student.enrollmentStage === 'pending') return 'badge-secondary'
   const remaining = (student.totalHours || 0) - (student.usedHours || 0)
@@ -552,7 +594,7 @@ function getHoursStatusText(student) {
 
 function openAddModal() {
   editingStudent.value = null
-  form.value = { name: '', phone: '', age: null, totalHours: 0, remark: '', enrollmentStage: 'enrolled', enrollmentDate: '' }
+  form.value = { name: '', phone: '', age: null, totalHours: 0, giftTotalHours: 0, remark: '', enrollmentStage: 'enrolled', enrollmentDate: '' }
   showModal.value = true
 }
 
@@ -638,7 +680,7 @@ function restoreArchivedStudent(student) {
 function closeModal() {
   showModal.value = false
   editingStudent.value = null
-  form.value = { name: '', phone: '', age: null, totalHours: 0, remark: '', enrollmentStage: 'enrolled', enrollmentDate: '' }
+  form.value = { name: '', phone: '', age: null, totalHours: 0, giftTotalHours: 0, remark: '', enrollmentStage: 'enrolled', enrollmentDate: '' }
 }
 
 // 批量添加
@@ -689,7 +731,7 @@ async function saveBatchStudents() {
 // 添加课时
 function openAddHoursModal(student) {
   hoursStudent.value = student
-  addHoursForm.value = { type: 'add', hours: 1, remark: '' }
+  addHoursForm.value = { type: 'add', hoursType: 'normal', hours: 1, remark: '' }
   hoursRawInput.value = null
   showHoursModal.value = true
 }
@@ -714,12 +756,14 @@ async function saveAddHours() {
 
   submitting.value = true
   try {
+    const hoursType = addHoursForm.value.hoursType === 'gift' ? 'gift' : 'normal'
+    const typeLabel = hoursType === 'gift' ? '赠送' : '正常'
     if (addHoursForm.value.type === 'add') {
-      upsertStudent(await addHours(hoursStudent.value.id, h, addHoursForm.value.remark))
-      toast.success(`已为 ${hoursStudent.value.name} 增加 ${h} 课时`)
+      upsertStudent(await addHours(hoursStudent.value.id, h, addHoursForm.value.remark, hoursType))
+      toast.success(`已为 ${hoursStudent.value.name} 增加 ${h} ${typeLabel}课时`)
     } else {
-      upsertStudent(await subtractHours(hoursStudent.value.id, h, addHoursForm.value.remark))
-      toast.success(`已为 ${hoursStudent.value.name} 减少 ${h} 课时`)
+      upsertStudent(await subtractHours(hoursStudent.value.id, h, addHoursForm.value.remark, hoursType))
+      toast.success(`已为 ${hoursStudent.value.name} 减少 ${h} ${typeLabel}课时`)
     }
     closeHoursModal()
   } catch (err) {
@@ -824,7 +868,7 @@ function goToHistory(studentId) {
 .student-status-select { width: 210px; }
 .mobile-creator { display: block; color: var(--color-text-secondary); font-size: 11px; }
 .students {
-  max-width: 1000px;
+  max-width: 1200px;
   margin: 0 auto;
 }
 
@@ -869,7 +913,7 @@ function goToHistory(studentId) {
 }
 .table th, .table td { padding-inline: 10px; }
 .table th:nth-child(5), .table td:nth-child(5) { white-space: nowrap; }
-.enrollment-date, .enrollment-months { white-space: nowrap; }
+.enrollment-months { white-space: nowrap; }
 .mobile-enrollment-date { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 14px 8px; color: var(--color-text-secondary); font-size: 12px; }
 
 .empty-state {
@@ -900,6 +944,11 @@ function goToHistory(studentId) {
 .sort-icon {
   font-size: 12px;
   margin-left: 4px;
+}
+
+.gift-negative {
+  color: var(--color-danger);
+  font-weight: 600;
 }
 
 .confirm-message {
@@ -999,6 +1048,14 @@ function goToHistory(studentId) {
   margin-bottom: 8px;
 }
 
+.readonly-value {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-secondary);
+  color: var(--color-text);
+  font-size: 14px;
+}
+
 .form-hint {
   display: block;
   font-size: 12px;
@@ -1096,6 +1153,24 @@ function goToHistory(studentId) {
 
 .hours-type-btn:hover {
   border-color: var(--color-primary);
+}
+
+.hours-type-btn.active {
+  border-color: var(--color-primary);
+  background: rgba(65, 120, 185, 0.06);
+  font-weight: 600;
+}
+
+.hours-type-btn.gift:hover {
+  border-color: #af52de;
+}
+
+.hours-type-btn.gift.active,
+.hours-type-btn.active.type-gift {
+  border-color: #af52de;
+  background: rgba(175, 82, 222, 0.07);
+  color: #8e3fbf;
+  font-weight: 600;
 }
 
 .hours-type-btn.active.type-add {

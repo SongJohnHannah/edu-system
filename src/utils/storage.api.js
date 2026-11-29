@@ -42,12 +42,12 @@ export async function updateStudentStatus(studentId, status) {
   return api.put(`/students/${studentId}/status`, { status })
 }
 
-export async function addHours(studentId, hours, remark = '') {
-  return api.post(`/students/${studentId}/add-hours`, { hours, remark })
+export async function addHours(studentId, hours, remark = '', hoursType = 'normal') {
+  return api.post(`/students/${studentId}/add-hours`, { hours, remark, hoursType })
 }
 
-export async function subtractHours(studentId, hours, remark = '') {
-  return api.post(`/students/${studentId}/subtract-hours`, { hours, remark })
+export async function subtractHours(studentId, hours, remark = '', hoursType = 'normal') {
+  return api.post(`/students/${studentId}/subtract-hours`, { hours, remark, hoursType })
 }
 
 // ========== 教师相关 ==========

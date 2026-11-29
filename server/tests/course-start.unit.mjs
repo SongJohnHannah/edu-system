@@ -33,7 +33,9 @@ function storage(t, hour, minute = 0) {
       if (sql.startsWith('SELECT id FROM attendance')) return [data.attendance.filter(row =>
         row.course_id === params[0] && row.date === params[1] && row.schedule_slot === params[2] && row.original_date === params[3])]
       if (sql.startsWith('INSERT INTO attendance')) {
-        const columns = ['id', 'course_id', 'date', 'original_date', 'schedule_slot', 'student_ids', 'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot', 'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
+        const columns = ['id', 'course_id', 'date', 'original_date', 'schedule_slot', 'student_ids', 'gift_student_ids',
+          'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot',
+          'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
         data.attendance.push({ ...Object.fromEntries(columns.map((key, index) => [key, params[index]])), created_at: new Date() })
         return [{ affectedRows: 1 }]
       }
@@ -86,7 +88,8 @@ test('attendance accepts a custom deduction without changing the course default'
       const record = await attendance.create({ courseId: course.id, date: '2026-10-09', studentIds: ['s1'], hoursDeducted: hours }, 't1', { username: 'teacher1' })
       assert.equal(record.hoursDeducted, Number(hours))
       assert.equal(data.usedHours, Number(hours))
-      assert.equal(data.records[0][3], Number(hours))
+      assert.equal(data.records[0][3], 'normal')
+      assert.equal(data.records[0][4], Number(hours))
       assert.equal(data.courses[0].hours_per_class, 1.5)
       await assert.rejects(attendance.create({ courseId: course.id, date: '2026-10-09', studentIds: ['s1'], hoursDeducted: 1 }, 't1', { username: 'teacher1' }), error => error.status === 409)
       assert.equal(data.usedHours, Number(hours))

@@ -246,14 +246,15 @@ try {
 
   // Move a second slot across a pending change from 1.5 to 2 class hours.
   await pool.execute("INSERT INTO teachers (id, name, status) VALUES ('hours-teacher', '课时测试老师', 'active')")
-  await pool.execute(`INSERT INTO students (id, name, total_hours, status, created_by, enrollment_stage)
-    VALUES ('hours-student', '课时测试学生', 10, 'active', 'admin', 'enrolled')`)
+  await pool.execute(`INSERT INTO students (id, name, total_hours, gift_total_hours, status, created_by, enrollment_stage)
+    VALUES ('hours-student', '课时测试学生', 10, 0, 'active', 'admin', 'enrolled'),
+      ('hours-gift-student', '赠课测试学生', 0, 6, 'active', 'admin', 'enrolled')`)
   const nextWeek = schedule.addDays(schedule.weekStartOf(date), 7)
   const beforeHoursChange = schedule.addDays(nextWeek, 1)
   const hoursChangeDate = schedule.addDays(nextWeek, 3)
   const afterHoursChange = schedule.addDays(nextWeek, 4)
   const createdCourse = await post('courses', { name: '跨课时生效日调课', teacherId: 'hours-teacher', weekday: 3,
-    startTime: '16:00', hoursPerClass: 1.5, studentIds: ['hours-student'], effectiveStartDate: nextWeek })
+    startTime: '16:00', hoursPerClass: 1.5, studentIds: ['hours-student', 'hours-gift-student'], effectiveStartDate: nextWeek })
   assert.equal(createdCourse.status, 201)
   const hoursCourse = await createdCourse.json()
   assert.equal((await post(`courses/${hoursCourse.id}/secondary-schedule`, { weekday: 1, startTime: '08:00' })).status, 200)
@@ -323,15 +324,29 @@ try {
       await page.locator('.select-course .search-select').click()
       await page.locator('.n-base-select-option').filter({ hasText: '08:00—10:00 · 跨课时生效日调课' }).click()
       await form.getByText('课时测试学生').waitFor({ state: 'visible' })
+      await form.locator('.student-item').filter({ hasText: '赠课测试学生' }).getByRole('button', { name: '正常课时' }).click()
       await form.getByRole('button', { name: /确认点名/ }).click()
       await hours.waitFor({ state: 'visible' })
       assert.equal(await hours.inputValue(), '2')
       await confirm.getByRole('button', { name: '确认点名' }).click()
-      await page.locator('.history-item').filter({ hasText: '跨课时生效日调课' }).getByText('扣除 2 课时/人').waitFor()
-      const [[balance]] = await pool.execute("SELECT used_hours FROM students WHERE id = 'hours-student'")
-      assert.equal(Number(balance.used_hours), 2)
-      const [[record]] = await pool.execute('SELECT schedule_slot, hours_deducted FROM attendance WHERE course_id = ?', [hoursCourse.id])
+      const history = page.locator('.history-item').filter({ hasText: '跨课时生效日调课' })
+      await history.getByText('扣除 2 课时/人').waitFor()
+      const usedHoursByType = async () => {
+        const [rows] = await pool.execute(`SELECT id, used_hours, gift_used_hours FROM students
+          WHERE id IN ('hours-student', 'hours-gift-student') ORDER BY id`)
+        return rows.map(row => [row.id, Number(row.used_hours), Number(row.gift_used_hours)])
+      }
+      assert.deepEqual(await usedHoursByType(), [['hours-gift-student', 0, 2], ['hours-student', 2, 0]])
+      const [[record]] = await pool.execute('SELECT id, schedule_slot, hours_deducted, gift_student_ids FROM attendance WHERE course_id = ?', [hoursCourse.id])
       assert.deepEqual([record.schedule_slot, Number(record.hours_deducted)], [2, 2])
+      assert.deepEqual(ids(record.gift_student_ids), ['hours-gift-student'])
+      const [charges] = await pool.execute('SELECT hours_type, hours FROM hour_records WHERE related_id = ? ORDER BY student_id', [record.id])
+      assert.deepEqual(charges.map(row => [row.hours_type, Number(row.hours)]), [['gift', 2], ['normal', 2]])
+      await history.getByRole('button', { name: '撤销' }).click()
+      await reverse.locator('.delete-student-item').filter({ hasText: '赠课测试学生' }).locator('input').check()
+      await reverse.getByRole('button', { name: /确认撤销/ }).click()
+      await history.getByText('出勤: 课时测试学生', { exact: true }).waitFor()
+      assert.deepEqual(await usedHoursByType(), [['hours-gift-student', 0, 0], ['hours-student', 2, 0]])
     }
   }
   assert.deepEqual(errors, [])
