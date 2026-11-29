@@ -35,8 +35,11 @@
       <div class="course-card" v-for="course in filteredCourses" :key="course.id">
         <div class="course-header">
           <h3 class="course-name">{{ course.name }}</h3>
-          <span class="course-time">{{ getWeekdayText(course.weekday) }} {{ course.startTime || '' }}-{{ course.endTime || '' }}</span>
-          <span v-if="course.upcomingSchedule" class="schedule-hint">{{ course.upcomingSchedule.effectiveWeekStart }} 起 {{ course.upcomingSchedule.startTime }}—{{ course.upcomingSchedule.endTime }}</span>
+          <div class="course-times">
+            <span class="course-time">{{ getWeekdayText(course.weekday) }} {{ course.startTime || '' }}-{{ course.endTime || '' }}</span>
+            <span v-if="course.secondarySchedule" class="course-time">{{ getWeekdayText(course.secondarySchedule.weekday) }} {{ course.secondarySchedule.startTime }}-{{ course.secondarySchedule.endTime }}</span>
+            <span v-if="course.upcomingSchedule" class="schedule-hint">{{ course.upcomingSchedule.effectiveWeekStart }} 起 {{ course.upcomingSchedule.startTime }}—{{ course.upcomingSchedule.endTime }}</span>
+          </div>
         </div>
         <div class="course-details">
           <div class="detail-row">
@@ -60,6 +63,8 @@
         </div>
         <div class="course-actions">
           <OfficeButton v-if="canEdit(course)" class="btn btn-text" @click="editCourse(course)">编辑</OfficeButton>
+          <OfficeButton v-if="canEdit(course) && !course.secondarySchedule" class="btn btn-text"
+            :disabled="submitting" @click="secondaryDraft = { course, weekday: '', startTime: '' }">添加上课时间</OfficeButton>
           <OfficeButton v-if="canEdit(course)" class="btn btn-text" style="color: var(--color-danger)" @click="removeCourse(course.id)">归档</OfficeButton>
           <span v-else class="read-only">只读</span>
         </div>
@@ -144,6 +149,36 @@
       </div>
     </OfficeModal>
 
+    <OfficeModal :show="!!secondaryDraft" @update:show="value => { if (!value) secondaryDraft = null }">
+      <div v-if="secondaryDraft" class="modal modal-sm">
+        <h2 class="modal-title">添加上课时间</h2>
+        <p class="schedule-hint">{{ secondaryDraft.course.name }} · 保存后从本周起，每周按此时间上课。</p>
+        <form @submit.prevent="saveSecondarySchedule">
+          <div class="form-group">
+            <label>上课星期</label>
+            <SearchSelect v-model="secondaryDraft.weekday" :options="weekdayOptions" placeholder="选择星期" :searchable="false" />
+          </div>
+          <div class="time-row">
+            <div class="form-group">
+              <label>开始时间</label>
+              <SearchSelect v-model="secondaryDraft.startTime" :options="timeOptions" placeholder="选择开始时间" :searchable="false" />
+            </div>
+            <div class="form-group">
+              <label>结束时间（自动计算）</label>
+              <OfficeInput class="input" :model-value="secondaryEndTime" readonly disabled input-aria-label="结束时间（自动计算）" />
+            </div>
+          </div>
+          <p v-if="secondaryDraft.startTime && !secondaryEndTime" class="schedule-hint" role="status">请选择能在 22:30 前结束的开始时间。</p>
+          <div class="modal-actions">
+            <OfficeButton type="button" class="btn btn-secondary" @click="secondaryDraft = null">取消</OfficeButton>
+            <OfficeButton type="submit" class="btn btn-primary" :disabled="submitting || !secondaryDraft.weekday || !secondaryEndTime">
+              {{ submitting ? '保存中...' : '保存' }}
+            </OfficeButton>
+          </div>
+        </form>
+      </div>
+    </OfficeModal>
+
     <!-- 确认弹窗 -->
     <OfficeModal v-model:show="showConfirmModal" @update:show="value => { if (!value) { showConfirmModal = false } }">
       <div class="modal modal-sm">
@@ -160,7 +195,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { getCourses, addCourse, updateCourse, deleteCourse, getTeachers, getStudents } from '../utils/storage'
+import { getCourses, addCourse, updateCourse, addSecondarySchedule, deleteCourse, getTeachers, getStudents } from '../utils/storage'
 import { useToast } from '../composables/useToast'
 import SearchSelect from '../components/SearchSelect.vue'
 import { useAuthStore } from '../stores/auth.js'
@@ -186,6 +221,10 @@ const loading = ref(true)
 const loadError = ref(false)
 const showModal = ref(false)
 const editingCourse = ref(null)
+const secondaryDraft = ref(null)
+const secondaryEndTime = computed(() => secondaryDraft.value
+  ? courseEndTime(secondaryDraft.value.startTime, secondaryDraft.value.course.hoursPerClass)
+  : '')
 const excludedStudents = ref([])
 let modalVersion = 0
 const hoursRawInput = ref(null)
@@ -389,6 +428,18 @@ async function saveCourse() {
   }
 }
 
+async function saveSecondarySchedule() {
+  const draft = secondaryDraft.value
+  if (submitting.value || !draft?.weekday || !secondaryEndTime.value) return
+  submitting.value = true
+  try {
+    upsertCourse(await addSecondarySchedule(draft.course.id, { weekday: draft.weekday, startTime: draft.startTime }))
+    if (secondaryDraft.value === draft) secondaryDraft.value = null
+    toast.success('已添加上课时间，从本周起每周生效')
+  } catch (error) { toast.error(error.message || '添加上课时间失败') }
+  finally { submitting.value = false }
+}
+
 function removeCourse(id) {
   const course = courses.value.find(c => c.id === id)
   if (!course) return
@@ -508,6 +559,8 @@ function closeModal() {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 12px;
 }
 
@@ -522,6 +575,12 @@ function closeModal() {
   color: var(--color-primary);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.course-times {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .course-details {

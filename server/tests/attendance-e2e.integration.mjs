@@ -43,7 +43,7 @@ try {
   await migration.execute(`INSERT INTO students (id, name, total_hours, used_hours, status, created_by, enrollment_stage)
     VALUES ('student-1', '学生甲', 2, 1, 'active', 'admin', 'enrolled'), ('student-2', '学生乙', 10, 0, 'active', 'admin', 'enrolled')`)
   await migration.execute(`INSERT INTO courses (id, name, teacher_id, weekday, start_time, end_time, hours_per_class, student_ids)
-    VALUES ('course-1', '阅读课', 'teacher-1', ?, '09:00', '10:00', 1.5, '["student-1","student-2"]')`, [weekday])
+    VALUES ('course-1', '阅读课', 'teacher-1', ?, '09:00', '10:30', 1.5, '["student-1","student-2"]')`, [weekday])
 
   process.env.DB_NAME = name
   process.env.PORT = '0'
@@ -144,8 +144,198 @@ try {
   assert.equal(defaultResponse.status, 201)
   assert.equal((await defaultResponse.json()).hoursDeducted, 1.5)
   assert.deepEqual(await balances(), [2.5, 1.5])
+
+  const post = (resource, payload) => fetch(`${base}/edusystem/api/${resource}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${login.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  const scheduleEndpoint = 'courses/course-1/secondary-schedule'
+  const secondStart = '10:30'
+  const secondEnd = '12:00'
+  const overlapping = await post(scheduleEndpoint, { weekday, startTime: '09:30' })
+  assert.equal(overlapping.status, 409)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`${base}/courses`, { waitUntil: 'domcontentloaded' })
+  const card = page.locator('.course-card').filter({ hasText: '阅读课' })
+  await card.getByRole('button', { name: '添加上课时间' }).click()
+  const addSchedule = page.locator('.modal').filter({ has: page.getByRole('heading', { name: '添加上课时间' }) })
+  await addSchedule.locator('.form-group').filter({ has: page.getByText('上课星期', { exact: true }) }).locator('.search-select').click()
+  const weekdayLabel = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'][weekday]
+  await page.locator('.n-base-select-option').filter({ hasText: weekdayLabel }).click()
+  await addSchedule.locator('.form-group').filter({ has: page.getByText('开始时间', { exact: true }) }).locator('.search-select').click()
+  await page.locator('.n-base-select-option').getByText(secondStart, { exact: true }).click()
+  assert.equal(await addSchedule.getByLabel('结束时间（自动计算）').inputValue(), secondEnd)
+  await addSchedule.getByRole('button', { name: '保存', exact: true }).click()
+  await card.getByText(`${weekdayLabel} ${secondStart}-${secondEnd}`, { exact: true }).waitFor()
+  assert.deepEqual(await card.locator('.course-time').allTextContents(), [
+    `${weekdayLabel} 09:00-10:30`, `${weekdayLabel} ${secondStart}-${secondEnd}`
+  ])
+  assert.equal(await card.getByRole('button', { name: '添加上课时间' }).count(), 0)
+  assert.equal((await post(scheduleEndpoint, { weekday, startTime: secondStart })).status, 200)
+  assert.equal((await post(scheduleEndpoint, { weekday, startTime: '16:00' })).status, 409)
+  assert.deepEqual(await balances(), [2.5, 1.5])
+
+  await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
+  await page.locator('.select-course .search-select').click()
+  await page.locator('.n-base-select-option').filter({ hasText: `${secondStart}—${secondEnd} · 阅读课` }).click()
+  await form.getByText('学生甲').waitFor({ state: 'visible' })
+  await form.getByRole('button', { name: /确认点名/ }).click()
+  await hours.waitFor({ state: 'visible' })
+  assert.equal(await hours.inputValue(), '1.5')
+  await confirm.getByRole('button', { name: '确认点名' }).click()
+  await page.locator('.history-item').getByText(`${date} ${secondStart}—${secondEnd}`, { exact: true }).waitFor()
+  const [both] = await pool.execute(`SELECT schedule_slot, hours_deducted, student_ids FROM attendance
+    WHERE course_id = 'course-1' AND date = ? AND voided_at IS NULL ORDER BY schedule_slot`, [date])
+  assert.deepEqual(both.map(row => [row.schedule_slot, Number(row.hours_deducted), ids(row.student_ids)]),
+    [[1, 1.5, ['student-1', 'student-2']], [2, 1.5, ['student-1', 'student-2']]])
+  assert.deepEqual(await balances(), [4, 3])
+  const duplicate = await post('attendance', { courseId: 'course-1', date, originalDate: date, scheduleSlot: 2, studentIds: ['student-1'] })
+  assert.equal(duplicate.status, 409)
+  assert.deepEqual(await balances(), [4, 3])
+
+  // Both slots have the same original date. Moving the first card must use its own schedule identity.
+  const [secondaryBefore] = await pool.execute("SELECT * FROM course_schedule_versions WHERE course_id = 'course-1' AND schedule_slot = 2")
+  assert.equal(secondaryBefore.length, 1)
+  const schedule = await import('../src/services/scheduleService.js')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  for (const [scope, daysAhead, label] of [
+    ['once', 7, '仅这一次，之后仍按原星期上课'],
+    ['future', 14, '从这次起改为每周目标星期']
+  ]) {
+    const sourceDate = schedule.addDays(date, daysAhead)
+    const targetDate = schedule.addDays(sourceDate, weekday === 7 ? 1 : -1)
+    await page.goto(`${base}/weekly-schedule?date=${sourceDate}`, { waitUntil: 'domcontentloaded' })
+    const sourceLane = page.locator(`.day-lane[data-date="${sourceDate}"]`)
+    const targetLane = page.locator(`.day-lane[data-date="${targetDate}"]`)
+    const original = sourceLane.locator(`[data-schedule-id="course-1:${sourceDate}"]`)
+    const second = sourceLane.locator(`[data-schedule-id="course-1:${sourceDate}:2"]`)
+    await original.scrollIntoViewIfNeeded()
+    await second.waitFor({ state: 'visible' })
+    await original.hover()
+    const from = await original.locator('.drag-handle').boundingBox()
+    const to = await targetLane.boundingBox()
+    const offset = await original.evaluate(element => Number.parseFloat(element.style.top))
+    assert.ok(from && to)
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 2, to.y + offset + 8, { steps: 8 })
+    await page.locator('.drop-preview').waitFor({ state: 'visible' })
+    await page.mouse.up()
+    const move = page.locator('.move-modal')
+    await move.getByText(label, { exact: true }).click()
+    await move.getByRole('button', { name: '确认调课' }).click()
+    await move.waitFor({ state: 'hidden' })
+    await targetLane.locator('.course-bar').filter({ hasText: '阅读课' }).waitFor({ state: 'visible' })
+    assert.equal(await second.locator('.bar-meta').textContent(), `${secondStart}—${secondEnd}`)
+
+    for (const offset of [0, 7]) {
+      const firstDate = schedule.addDays(scope === 'once' && offset ? sourceDate : targetDate, offset)
+      const secondDate = schedule.addDays(sourceDate, offset)
+      const [start, end] = [firstDate, secondDate].sort()
+      const lessons = (await schedule.listOccurrences(start, end)).filter(item => item.courseId === 'course-1')
+      assert.equal(lessons.length, 2)
+      const first = lessons.find(item => !item.scheduleSlot)
+      const extra = lessons.find(item => item.scheduleSlot === 2)
+      assert.deepEqual([first.date, first.startTime, first.endTime], [firstDate, '09:00', '10:30'])
+      assert.deepEqual([extra.date, extra.startTime, extra.endTime], [secondDate, secondStart, secondEnd])
+    }
+  }
+  const [secondaryAfter] = await pool.execute("SELECT * FROM course_schedule_versions WHERE course_id = 'course-1' AND schedule_slot = 2")
+  assert.deepEqual(secondaryAfter, secondaryBefore)
+  assert.deepEqual(await balances(), [4, 3])
+
+  // Move a second slot across a pending change from 1.5 to 2 class hours.
+  await pool.execute("INSERT INTO teachers (id, name, status) VALUES ('hours-teacher', '课时测试老师', 'active')")
+  await pool.execute(`INSERT INTO students (id, name, total_hours, status, created_by, enrollment_stage)
+    VALUES ('hours-student', '课时测试学生', 10, 'active', 'admin', 'enrolled')`)
+  const nextWeek = schedule.addDays(schedule.weekStartOf(date), 7)
+  const beforeHoursChange = schedule.addDays(nextWeek, 1)
+  const hoursChangeDate = schedule.addDays(nextWeek, 3)
+  const afterHoursChange = schedule.addDays(nextWeek, 4)
+  const createdCourse = await post('courses', { name: '跨课时生效日调课', teacherId: 'hours-teacher', weekday: 3,
+    startTime: '16:00', hoursPerClass: 1.5, studentIds: ['hours-student'], effectiveStartDate: nextWeek })
+  assert.equal(createdCourse.status, 201)
+  const hoursCourse = await createdCourse.json()
+  assert.equal((await post(`courses/${hoursCourse.id}/secondary-schedule`, { weekday: 1, startTime: '08:00' })).status, 200)
+  const headers = { Authorization: `Bearer ${login.accessToken}`, 'Content-Type': 'application/json' }
+  const update = await fetch(`${base}/edusystem/api/courses/${hoursCourse.id}`, {
+    method: 'PUT', headers, body: JSON.stringify({ hoursPerClass: 2 })
+  })
+  assert.equal(update.status, 200)
+  assert.equal((await update.json()).timeChange.effectiveDate, hoursChangeDate)
+
+  for (const [scope, label] of [
+    ['once', '仅这一次，之后仍按原星期上课'],
+    ['future', '从这次起改为每周目标星期']
+  ]) {
+    await page.goto(`${base}/weekly-schedule?date=${beforeHoursChange}`, { waitUntil: 'domcontentloaded' })
+    const original = page.locator(`[data-schedule-id="${hoursCourse.id}:${beforeHoursChange}:2"]`)
+    await original.getByText('08:00—09:30', { exact: true }).waitFor()
+    if (scope === 'once') {
+      await original.scrollIntoViewIfNeeded()
+      await original.hover()
+      const from = await original.locator('.drag-handle').boundingBox()
+      const to = await page.locator(`.day-lane[data-date="${afterHoursChange}"]`).boundingBox()
+      const offset = await original.evaluate(element => Number.parseFloat(element.style.top))
+      assert.ok(from && to)
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(to.x + to.width / 2, to.y + offset + 8, { steps: 8 })
+      await page.locator('.drop-preview').getByText('08:00—10:00', { exact: true }).waitFor()
+      await page.mouse.up()
+    } else {
+      await original.click()
+      await page.getByRole('button', { name: '修改日期与时间' }).click()
+    }
+    const move = page.locator('.move-modal')
+    const target = move.locator('.office-date-picker input')
+    await target.fill(hoursChangeDate)
+    await target.press('Enter')
+    assert.equal(await move.locator('.end-time-preview').textContent(), '09:30')
+    await target.fill(afterHoursChange)
+    await target.press('Enter')
+    assert.equal(await move.locator('.end-time-preview').textContent(), '10:00',
+      'the confirmation must show the duration effective on the target date')
+    const stale = await post(`courses/${hoursCourse.id}/reschedule`, { originalDate: beforeHoursChange,
+      scheduleSlot: 2, targetDate: afterHoursChange, startTime: '08:00', endTime: '09:30', scope })
+    assert.equal(stale.status, 409)
+    await move.getByText(label, { exact: true }).click()
+    await move.getByRole('button', { name: '确认调课' }).click()
+    await move.waitFor({ state: 'hidden' })
+    await page.locator(`.day-lane[data-date="${afterHoursChange}"] .course-bar`)
+      .filter({ hasText: '跨课时生效日调课' }).getByText('08:00—10:00', { exact: true }).waitFor()
+    const moved = (await schedule.listOccurrences(afterHoursChange, afterHoursChange))
+      .find(row => row.courseId === hoursCourse.id && row.scheduleSlot === 2)
+    assert.equal(moved.hoursPerClass, 2)
+    if (scope === 'once') {
+      const changes = await schedule.getAdjustments(hoursCourse.id, 2)
+      assert.equal(changes.once[0].end_time, '10:00')
+      await schedule.removeAdjustment(hoursCourse.id, 'once', changes.once[0].id)
+    } else {
+      await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
+      const rollCallDate = page.locator('.select-course .office-date-picker input')
+      await rollCallDate.fill(moved.date)
+      await Promise.all([
+        page.waitForResponse(response => response.ok() &&
+          response.url().endsWith(`/courses/occurrences?start=${moved.date}&end=${moved.date}`)),
+        rollCallDate.press('Enter')
+      ])
+      await page.locator('.select-course .search-select').click()
+      await page.locator('.n-base-select-option').filter({ hasText: '08:00—10:00 · 跨课时生效日调课' }).click()
+      await form.getByText('课时测试学生').waitFor({ state: 'visible' })
+      await form.getByRole('button', { name: /确认点名/ }).click()
+      await hours.waitFor({ state: 'visible' })
+      assert.equal(await hours.inputValue(), '2')
+      await confirm.getByRole('button', { name: '确认点名' }).click()
+      await page.locator('.history-item').filter({ hasText: '跨课时生效日调课' }).getByText('扣除 2 课时/人').waitFor()
+      const [[balance]] = await pool.execute("SELECT used_hours FROM students WHERE id = 'hours-student'")
+      assert.equal(Number(balance.used_hours), 2)
+      const [[record]] = await pool.execute('SELECT schedule_slot, hours_deducted FROM attendance WHERE course_id = ?', [hoursCourse.id])
+      assert.deepEqual([record.schedule_slot, Number(record.hours_deducted)], [2, 2])
+    }
+  }
   assert.deepEqual(errors, [])
-  process.stdout.write('isolated attendance browser API passed: custom/default deductions, partial/full reversal, balances, hour records, history\n')
+  process.stdout.write('isolated browser API passed: attendance, reversal, independent moves and effective-hours previews and deductions\n')
 } catch (error) {
   process.exitCode = 1
   throw error

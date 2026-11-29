@@ -1,8 +1,14 @@
 import pool from '../config/database.js'
 import { generateId } from '../utils/helpers.js'
 import { formatDateTime } from '../utils/dateFormat.js'
-import { acquireScheduleLock, closeScheduleConnection, assertRecurringAvailable, assertCourseFutureAvailable, ensureCourseCanChange, firstFutureCourseDate, futureTrialWindow, weekStartOf, iso, editRecurringTime } from './scheduleService.js'
+import {
+  acquireScheduleLock, closeScheduleConnection, assertRecurringAvailable, assertCourseFutureAvailable,
+  ensureCourseCanChange, firstFutureCourseDate, futureTrialWindow, weekStartOf, weekdayOn, iso,
+  editRecurringTime, assertSecondaryHoursChangeAllowed
+} from './scheduleService.js'
+import { courseDetailAt, readCourseDetailVersions } from './courseDetailHistory.js'
 import { courseEndTime } from '../../../shared/courseTime.js'
+import { PRIMARY_SLOT, SECONDARY_SLOT } from '../../../shared/occurrenceKey.js'
 
 function courseDetails(data, previous = {}) {
   const name = String(data.name ?? previous.name ?? '').trim()
@@ -58,11 +64,25 @@ export async function getAll(teacherScope, includeArchived = false) {
 async function overlayCurrentSchedules(courses, db = pool) {
   const week = weekStartOf(iso(new Date()))
   const [versions] = await db.execute('SELECT * FROM course_schedule_versions ORDER BY effective_week_start')
+  const secondaryVersions = versions.filter(v => v.schedule_slot === SECONDARY_SLOT && iso(v.effective_week_start) <= week)
+  const [detailVersions] = secondaryVersions.length
+    ? await db.execute('SELECT * FROM course_detail_versions ORDER BY effective_at, id')
+    : [[]]
   return courses.map(course => {
-    const own = versions.filter(v => v.course_id === course.id)
+    const own = versions.filter(v => v.course_id === course.id && (v.schedule_slot ?? PRIMARY_SLOT) === PRIMARY_SLOT)
     const version = own.filter(v => iso(v.effective_week_start) <= week).at(-1)
     const upcoming = own.find(v => iso(v.effective_week_start) > week)
+    const secondaryHistory = secondaryVersions.filter(v => v.course_id === course.id)
+    const secondary = secondaryHistory.at(-1)
+    let secondarySchedule
+    if (secondary) {
+      const startsAt = `${weekdayOn(week, secondary.weekday)} ${secondary.start_time}:00`
+      const detail = courseDetailAt(course, detailVersions, startsAt, secondaryHistory[0].created_at)
+      secondarySchedule = { weekday: secondary.weekday, startTime: secondary.start_time,
+        endTime: courseEndTime(secondary.start_time, detail.hours_per_class) || secondary.end_time }
+    }
     return { ...course, ...(version ? { weekday: version.weekday, startTime: version.start_time, endTime: version.end_time } : {}),
+      ...(secondarySchedule && { secondarySchedule }),
       upcomingSchedule: upcoming ? { effectiveWeekStart: iso(upcoming.effective_week_start), startTime: upcoming.start_time, endTime: upcoming.end_time } : null }
   })
 }
@@ -122,6 +142,40 @@ export async function create(data) {
   }
 }
 
+export async function addSecondarySchedule(id, { weekday, startTime }, teacherScope) {
+  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
+    throw Object.assign(new Error('请选择上课星期'), { status: 400 })
+  }
+  const conn = await pool.getConnection()
+  let locked = false
+  try {
+    await acquireScheduleLock(conn); locked = true
+    await conn.beginTransaction()
+    const [[course]] = await conn.execute('SELECT * FROM courses WHERE id = ? FOR UPDATE', [id])
+    if (!course || course.archived_at) throw Object.assign(new Error('课程不存在或已归档'), { status: 404 })
+    if (teacherScope && course.teacher_id !== teacherScope) throw Object.assign(new Error('只能修改自己的课程'), { status: 403 })
+    const [[existing]] = await conn.execute(
+      'SELECT weekday, start_time FROM course_schedule_versions WHERE course_id = ? AND schedule_slot = ? ORDER BY effective_week_start LIMIT 1',
+      [id, SECONDARY_SLOT]
+    )
+    if (existing && (existing.weekday !== weekday || existing.start_time !== startTime)) {
+      throw Object.assign(new Error('该课程已有两个上课时间，可在周排课中调整'), { status: 409 })
+    }
+    if (!existing) {
+      const endTime = typeof startTime === 'string' && courseEndTime(startTime, course.hours_per_class)
+      if (!endTime) throw Object.assign(new Error('请检查开始时间，课程须在07:30至22:30之间'), { status: 400 })
+      const week = weekStartOf(iso(new Date()))
+      await conn.execute(`INSERT INTO course_schedule_versions (id, course_id, schedule_slot, effective_week_start, weekday, start_time, end_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, [generateId(), id, SECONDARY_SLOT, week, weekday, startTime, endTime])
+      await assertCourseFutureAvailable(conn, id, { from: `${week} 00:00:00`, scheduleSlot: SECONDARY_SLOT })
+    }
+    const result = await getById(id, conn)
+    await conn.commit()
+    return result
+  } catch (error) { await conn.rollback(); throw error }
+  finally { await closeScheduleConnection(conn, locked) }
+}
+
 export async function update(id, data, teacherScope = null) {
   const conn = await pool.getConnection()
   let locked = false
@@ -158,6 +212,7 @@ export async function update(id, data, teacherScope = null) {
       await assertCourseFutureAvailable(conn, id)
     }
     if (timeChange || name !== c.name || classroom !== c.classroom || hours !== Number(c.hours_per_class)) {
+      const before = current.secondarySchedule ? await readCourseDetailVersions(conn, id) : null
       const [history] = await conn.execute('SELECT id FROM course_detail_versions WHERE course_id = ? LIMIT 1', [id])
       if (!history.length) await conn.execute('INSERT INTO course_detail_versions (id, course_id, effective_at, name, classroom, hours_per_class) VALUES (?, ?, ?, ?, ?, ?)', [generateId(), id, '1000-01-01', c.name, c.classroom || '', c.hours_per_class])
       const effectiveAt = timeChange ? `${timeChange.effectiveDate} ${startTime}:00` : null
@@ -166,6 +221,9 @@ export async function update(id, data, teacherScope = null) {
       await conn.execute('INSERT INTO course_detail_versions (id, course_id, effective_at, name, classroom, hours_per_class) VALUES (?, ?, COALESCE(?, CURRENT_TIMESTAMP(3)), ?, ?, ?)', [generateId(), id,
         effectiveAt, name, classroom || '', hours])
       await conn.execute('UPDATE courses SET name = ?, classroom = ?, hours_per_class = ? WHERE id = ?', [name, classroom, hours, id])
+      if (before && await assertSecondaryHoursChangeAllowed(conn, c, before, await readCourseDetailVersions(conn, id))) {
+        await assertCourseFutureAvailable(conn, id, { scheduleSlot: SECONDARY_SLOT })
+      }
     }
     const result = await getById(id, conn)
     await conn.commit()

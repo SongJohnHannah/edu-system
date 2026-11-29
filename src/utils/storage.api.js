@@ -93,6 +93,8 @@ export async function updateCourse(id, updates) {
   return api.put(`/courses/${id}`, updates)
 }
 
+export const addSecondarySchedule = (id, schedule) => api.post(`/courses/${id}/secondary-schedule`, schedule)
+
 export async function deleteCourse(id) {
   return api.del(`/courses/${id}`)
 }
@@ -149,13 +151,14 @@ export async function getAllAttendance(filters = {}) {
   }
 }
 
-export async function getAttendancePage({ limit = 50, offset = 0, includeVoided = false, courseId, month, date, originalDate, scope } = {}) {
+export async function getAttendancePage({ limit = 50, offset = 0, includeVoided = false, courseId, month, date, originalDate, scheduleSlot, scope } = {}) {
   const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (includeVoided) query.set('includeVoided', '1')
   if (courseId) query.set('courseId', courseId)
   if (month) query.set('month', month)
   if (date) query.set('date', date)
   if (originalDate) query.set('originalDate', originalDate)
+  if (scheduleSlot) query.set('scheduleSlot', scheduleSlot)
   if (scope === 'mine') query.set('scope', scope)
   const result = await api.get(`/attendance?${query}`)
   if (Array.isArray(result)) return { data: result, hasMore: false }
@@ -358,7 +361,8 @@ export async function getHandoverHistory(courseId) {
   return api.get(`/handovers${params}`)
 }
 
-export const getScheduleAdjustments = id => api.get(`/courses/${id}/adjustments`)
+export const getScheduleAdjustments = (id, scheduleSlot) => api.get(`/courses/${id}/adjustments${scheduleSlot ? `?scheduleSlot=${scheduleSlot}` : ''}`)
 export const removeScheduleAdjustment = (id, kind, changeId) => api.del(`/courses/${id}/adjustments/${kind}/${changeId}`)
 export const arrangeSubstitution = (id, data) => api.post(`/courses/${id}/substitution`, data)
-export const cancelSubstitution = (id, originalDate) => api.del(`/courses/${id}/substitution/${originalDate}`)
+export const cancelSubstitution = (id, originalDate, scheduleSlot) =>
+  api.del(`/courses/${id}/substitution/${originalDate}${scheduleSlot ? `?scheduleSlot=${scheduleSlot}` : ''}`)

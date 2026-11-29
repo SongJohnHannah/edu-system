@@ -1,5 +1,6 @@
 import { listOccurrences, iso, addDays, weekStartOf } from './scheduleService.js'
 import pool from '../config/database.js'
+import { occurrenceKey, PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
 
 function validateRange(start, end) {
   const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && iso(new Date(`${value}T12:00:00`)) === value
@@ -11,7 +12,7 @@ function validateRange(start, end) {
 async function attendanceByTeacher(start, end) {
   validateRange(start, end)
   const [attendance] = await pool.execute(`
-    SELECT course_id, date, original_date, hours_deducted, recorded_by, teaching_teacher_id
+    SELECT course_id, date, original_date, schedule_slot, hours_deducted, recorded_by, teaching_teacher_id
     FROM attendance WHERE date BETWEEN ? AND ? AND voided_at IS NULL
   `, [start, end])
   if (!attendance.length) return new Map()
@@ -24,14 +25,14 @@ async function attendanceByTeacher(start, end) {
     const chunkEnd = addDays(day, 61) < end ? addDays(day, 61) : end
     for (const row of await listOccurrences(day, chunkEnd)) {
       occurrenceTeachers.set(row.id, row.teacherId)
-      legacyDateTeachers.set(`${row.courseId}:${row.date}`, row.teacherId)
+      if ((row.scheduleSlot ?? PRIMARY_SLOT) === PRIMARY_SLOT) legacyDateTeachers.set(`${row.courseId}:${row.date}`, row.teacherId)
     }
   }
 
   const totals = new Map()
   for (const row of attendance) {
     const teacherId = row.teaching_teacher_id || (row.original_date
-      ? occurrenceTeachers.get(`${row.course_id}:${iso(row.original_date)}`) || row.recorded_by
+      ? occurrenceTeachers.get(occurrenceKey(row.course_id, iso(row.original_date), row.schedule_slot)) || row.recorded_by
       : legacyDateTeachers.get(`${row.course_id}:${iso(row.date)}`) || row.recorded_by)
     if (!teacherId) continue
     const current = totals.get(teacherId) || { attendanceCount: 0, consumedHours: 0 }

@@ -92,6 +92,7 @@ import { useAuthStore } from '../stores/auth.js'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { getAllAttendance, getCourseOccurrences, getTrialBookings, getStudents, getTeachers } from '../utils/storage'
 import { useToast } from '../composables/useToast.js'
+import { occurrenceKey, PRIMARY_SLOT } from '../../shared/occurrenceKey.js'
 
 const auth = useAuthStore()
 const toast = useToast()
@@ -209,13 +210,14 @@ const currentMonth = computed(() => currentDate.value.getMonth())
 
 // Pre-build attendance map for O(N) instead of O(42*N)
 const occurrenceTeacherMap = computed(() => new Map(courses.value.map(c => [c.id, c.teacherId])))
-const legacyTeacherMap = computed(() => new Map(courses.value.map(c => [`${c.courseId}:${c.date}`, c.teacherId])))
+const legacyTeacherMap = computed(() => new Map(courses.value.filter(c => (c.scheduleSlot ?? PRIMARY_SLOT) === PRIMARY_SLOT)
+  .map(c => [`${c.courseId}:${c.date}`, c.teacherId])))
 const attendanceMap = computed(() => {
   const map = new Map()
   for (const r of attendanceRecords.value) {
-    const teacherId = r.originalDate
-      ? occurrenceTeacherMap.value.get(`${r.courseId}:${r.originalDate}`) || r.recordedBy
-      : legacyTeacherMap.value.get(`${r.courseId}:${r.date}`) || r.recordedBy
+    const teacherId = r.teachingTeacherId || (r.originalDate
+      ? occurrenceTeacherMap.value.get(occurrenceKey(r.courseId, r.originalDate, r.scheduleSlot)) || r.recordedBy
+      : legacyTeacherMap.value.get(`${r.courseId}:${r.date}`) || r.recordedBy)
     if (scopeFilter.value === 'mine' && teacherId !== auth.teacherId) continue
     const key = r.date
     if (!map.has(key)) map.set(key, { count: 0, records: [] })

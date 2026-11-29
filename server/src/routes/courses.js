@@ -57,13 +57,19 @@ router.post('/:id/reschedule', filterByTeacher, async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
+router.post('/:id/secondary-schedule', filterByTeacher, async (req, res, next) => {
+  try {
+    res.json(await courseService.addSecondarySchedule(req.params.id, req.body ?? {}, req.teacherScope))
+  } catch (err) { next(err) }
+})
+
 router.post('/:id/substitution', filterByTeacher, async (req, res, next) => {
   try { res.json(await substitutionService.arrange(req.params.id, req.body, req.teacherScope, req.user)) }
   catch (err) { next(err) }
 })
 
 router.delete('/:id/substitution/:originalDate', filterByTeacher, async (req, res, next) => {
-  try { res.json(await substitutionService.cancel(req.params.id, req.params.originalDate, req.teacherScope, req.user)) }
+  try { res.json(await substitutionService.cancel(req.params.id, req.params.originalDate, req.teacherScope, req.user, req.query.scheduleSlot)) }
   catch (err) { next(err) }
 })
 
@@ -77,7 +83,7 @@ router.delete('/:id', filterByTeacher, async (req, res, next) => {
 
 router.get('/:id/adjustments', filterByTeacher, async (req, res, next) => {
   try {
-    const adjustments = await scheduleService.getAdjustments(req.params.id)
+    const adjustments = await scheduleService.getAdjustments(req.params.id, req.query.scheduleSlot)
     res.json({ ...adjustments, course: await courseService.getById(req.params.id) })
   } catch (err) { next(err) }
 })

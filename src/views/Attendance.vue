@@ -191,6 +191,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { getCourses, getCourseOccurrences, getStudents, getTeachers, getAttendancePage, addAttendance, removeStudentsFromRecord } from '../utils/storage'
 import { useToast } from '../composables/useToast'
 import { useAuthStore } from '../stores/auth.js'
+import { PRIMARY_SLOT } from '../../shared/occurrenceKey.js'
 import SearchSelect from '../components/SearchSelect.vue'
 
 const toast = useToast()
@@ -307,7 +308,8 @@ async function handleConfirmClick() {
   const date = selectedDate.value
   if (!course || dayLoading.value) return
   try {
-    const existing = await getAttendancePage({ limit: 1, courseId: course.courseId, date, originalDate: course.originalDate })
+    const existing = await getAttendancePage({ limit: 1, courseId: course.courseId, date,
+      originalDate: course.originalDate, scheduleSlot: course.scheduleSlot })
     if (date !== selectedDate.value || selectedCourse.value?.id !== course.id) return
     if (existing.data?.length) return toast.error('该课次已经点名，请到点名记录中查看或撤销')
   } catch (error) {
@@ -516,12 +518,15 @@ async function submitAttendance() {
   if (submitting.value) return
   if (!validAttendanceHours.value) return toast.error('课时须为 0.5 至 999.5 的半课时倍数')
   const hoursDeducted = attendanceHours.value
+  const date = selectedDate.value
+  const occurrenceId = selectedCourse.value.id
 
   submitting.value = true
   try {
     // 重新读取实际课次；固定课表、交接和名单可能在弹窗打开后改变。
-    const freshOccurrences = await getCourseOccurrences(selectedDate.value, selectedDate.value)
-    const freshCourse = (freshOccurrences || []).find(c => c.courseId === selectedCourse.value.courseId && c.originalDate === selectedCourse.value.originalDate)
+    const freshOccurrences = await getCourseOccurrences(date, date)
+    if (selectedDate.value !== date || selectedCourse.value?.id !== occurrenceId) return
+    const freshCourse = (freshOccurrences || []).find(c => c.id === occurrenceId)
     if (!freshCourse || (currentUserTeacherId.value && freshCourse.teacherId !== currentUserTeacherId.value)) {
       toast.error('该课次已变更或移交，请重新选择')
       showConfirmModal.value = false
@@ -542,8 +547,9 @@ async function submitAttendance() {
     const attendedIds = [...checkedStudents.value]
     const record = await addAttendance({
       courseId: freshCourse.courseId,
-      date: selectedDate.value,
+      date,
       originalDate: freshCourse.originalDate,
+      scheduleSlot: freshCourse.scheduleSlot ?? PRIMARY_SLOT,
       studentIds: attendedIds,
       hoursDeducted
     })

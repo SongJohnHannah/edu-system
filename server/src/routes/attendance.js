@@ -6,8 +6,8 @@ const router = Router()
 
 router.get('/', filterByTeacher, async (req, res, next) => {
   try {
-    const { limit, offset, includeVoided, courseId, month, date, originalDate, scope } = req.query
-    const result = await attendanceService.getAll(req.teacherScope, { limit, offset, includeVoided: includeVoided === '1', courseId, month, date, originalDate, scope })
+    const { limit, offset, includeVoided, courseId, month, date, originalDate, scheduleSlot, scope } = req.query
+    const result = await attendanceService.getAll(req.teacherScope, { limit, offset, includeVoided: includeVoided === '1', courseId, month, date, originalDate, scheduleSlot, scope })
     res.json(result)
   } catch (err) { next(err) }
 })

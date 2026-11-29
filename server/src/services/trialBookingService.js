@@ -2,6 +2,8 @@ import pool from '../config/database.js'
 import { generateId } from '../utils/helpers.js'
 import { formatDateTime } from '../utils/dateFormat.js'
 import { listOccurrences, validateSlot, overlaps, iso, acquireScheduleLock, closeScheduleConnection } from './scheduleService.js'
+import { occurrenceKey, PRIMARY_SLOT, SECONDARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { readScheduleSlot } from '../utils/scheduleSlot.js'
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
 const parseIds = value => typeof value === 'string' ? JSON.parse(value) : (value || [])
@@ -11,6 +13,7 @@ function formatBooking(row) {
     ...row,
     studentId: row.student_id, teacherId: row.teacher_id, courseId: row.course_id,
     occurrenceDate: row.occurrence_date ? iso(row.occurrence_date) : null,
+    ...(row.schedule_slot === SECONDARY_SLOT && { scheduleSlot: SECONDARY_SLOT }),
     date: iso(row.booking_date), startTime: row.start_time, endTime: row.end_time,
     studentName: row.student_name_snapshot, teacherName: row.teacher_name_snapshot,
     courseName: row.course_name_snapshot, isTest: !!row.is_test,
@@ -35,7 +38,7 @@ export async function getAll(filters = {}) {
 
 async function validatedBooking(conn, data, teacherScope, excludeId = null) {
   const studentId = data.studentId
-  let teacherId = data.teacherId
+  const teacherId = data.teacherId
   const courseId = data.courseId || null
   const date = data.date
   if (!studentId || !teacherId || !date) fail('请选择学生、教师和日期')
@@ -48,8 +51,9 @@ async function validatedBooking(conn, data, teacherScope, excludeId = null) {
   if (!teachers.length) fail('教师不存在或已停用')
   let occurrence = null
   if (courseId) {
+    const key = occurrenceKey(courseId, data.occurrenceDate, readScheduleSlot(data.scheduleSlot))
     const occurrences = await listOccurrences(date, date, conn)
-    occurrence = occurrences.find(o => o.courseId === courseId && o.originalDate === data.occurrenceDate)
+    occurrence = occurrences.find(o => o.id === key)
     if (!occurrence) fail('找不到该日期的正式课次')
     if (occurrence.teacherId !== teacherId) fail('所选课程不属于该教师')
     if (occurrence.studentIds.includes(studentId)) fail('该学生已在正式课程名单中')
@@ -69,11 +73,11 @@ async function validatedBooking(conn, data, teacherScope, excludeId = null) {
   for (const item of existing) {
     if (item.id === excludeId || !overlaps({ startTime: item.start_time, endTime: item.end_time }, candidate)) continue
     if (item.student_id === studentId) fail('该学生已有同一时段的试听预约', 409)
-    const sameClass = occurrence && item.course_id === courseId && iso(item.occurrence_date) === occurrence.originalDate
+    const sameClass = occurrence && occurrenceKey(item.course_id, iso(item.occurrence_date), item.schedule_slot) === occurrence.id
     if (item.teacher_id === teacherId && !sameClass) fail('该教师已有同一时段的试听预约', 409)
   }
   return {
-    studentId, teacherId, courseId, occurrenceDate: occurrence?.originalDate || null,
+    studentId, teacherId, courseId, occurrenceDate: occurrence?.originalDate || null, scheduleSlot: occurrence?.scheduleSlot ?? PRIMARY_SLOT,
     date, startTime, endTime, note: String(data.note || '').trim(),
     studentName: student.name, teacherName: teachers[0].name, courseName: occurrence?.name || null,
     isTest: data.isTest ? 1 : 0
@@ -96,18 +100,18 @@ async function mutate(data, teacherScope, id = null) {
     const booking = await validatedBooking(conn, data, teacherScope, id)
     if (id) {
       await conn.execute(
-        `UPDATE trial_bookings SET student_id = ?, teacher_id = ?, course_id = ?, occurrence_date = ?,
+        `UPDATE trial_bookings SET student_id = ?, teacher_id = ?, course_id = ?, occurrence_date = ?, schedule_slot = ?,
          booking_date = ?, start_time = ?, end_time = ?, note = ?, student_name_snapshot = ?, teacher_name_snapshot = ?, course_name_snapshot = ? WHERE id = ?`,
-        [booking.studentId, booking.teacherId, booking.courseId, booking.occurrenceDate, booking.date,
+        [booking.studentId, booking.teacherId, booking.courseId, booking.occurrenceDate, booking.scheduleSlot, booking.date,
          booking.startTime, booking.endTime, booking.note, booking.studentName, booking.teacherName, booking.courseName, id]
       )
     } else {
       id = generateId()
       await conn.execute(
-        `INSERT INTO trial_bookings (id, student_id, teacher_id, course_id, occurrence_date, booking_date,
+        `INSERT INTO trial_bookings (id, student_id, teacher_id, course_id, occurrence_date, schedule_slot, booking_date,
          start_time, end_time, note, student_name_snapshot, teacher_name_snapshot, course_name_snapshot, is_test)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, booking.studentId, booking.teacherId, booking.courseId, booking.occurrenceDate, booking.date,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, booking.studentId, booking.teacherId, booking.courseId, booking.occurrenceDate, booking.scheduleSlot, booking.date,
          booking.startTime, booking.endTime, booking.note, booking.studentName, booking.teacherName, booking.courseName, booking.isTest]
       )
     }

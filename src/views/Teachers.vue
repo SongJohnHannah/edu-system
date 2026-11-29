@@ -160,7 +160,7 @@
           <div class="handover-course-list">
             <label class="handover-course-item" v-for="course in handoverCourses" :key="course.id">
               <input type="checkbox" :value="course.id" v-model="handoverSelectedCourses" />
-              <span>{{ course.name }}（{{ {1:'一',2:'二',3:'三',4:'四',5:'五',6:'六',7:'日'}[course.weekday] || '日' }} {{ course.startTime }}-{{ course.endTime }}）</span>
+              <span>{{ course.name }}（{{ courseTimeLabel(course) }}<template v-if="course.secondarySchedule">、{{ courseTimeLabel(course.secondarySchedule) }}</template>）</span>
             </label>
           </div>
         </div>
@@ -199,6 +199,10 @@ import { api } from '../utils/api.js'
 import { useToast } from '../composables/useToast'
 import { useAuthStore } from '../stores/auth.js'
 import SearchSelect from '../components/SearchSelect.vue'
+
+function courseTimeLabel({ weekday, startTime, endTime }) {
+  return `周${['日', '一', '二', '三', '四', '五', '六', '日'][weekday] || '日'} ${startTime}-${endTime}`
+}
 
 const auth = useAuthStore()
 const isAdmin = computed(() => auth.isAdmin)

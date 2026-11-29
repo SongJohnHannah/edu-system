@@ -2,6 +2,8 @@ import pool from '../config/database.js'
 import { generateId } from '../utils/helpers.js'
 import { formatDate, formatDateTime } from '../utils/dateFormat.js'
 import { listOccurrences, acquireScheduleLock, closeScheduleConnection } from './scheduleService.js'
+import { PRIMARY_SLOT, SECONDARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { readScheduleSlot } from '../utils/scheduleSlot.js'
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
 const idsOf = value => typeof value === 'string' ? JSON.parse(value) : (value || [])
@@ -18,6 +20,7 @@ function formatAttendance(row) {
   return {
     ...row, date: formatDate(row.date), courseId: row.course_id,
     originalDate: row.original_date ? formatDate(row.original_date) : null,
+    ...(row.schedule_slot === SECONDARY_SLOT && { scheduleSlot: SECONDARY_SLOT }),
     startTime: row.start_time_snapshot || null, endTime: row.end_time_snapshot || null,
     studentIds: idsOf(row.student_ids), hoursDeducted: Number(row.hours_deducted),
     originalStudentIds: idsOf(row.original_student_ids || row.student_ids),
@@ -30,7 +33,7 @@ function formatAttendance(row) {
   }
 }
 
-export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoided = false, courseId, month, date, originalDate, scope = 'all' } = {}) {
+export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoided = false, courseId, month, date, originalDate, scheduleSlot, scope = 'all' } = {}) {
   const pageSize = Math.min(Math.max(Number.parseInt(limit) || 50, 1), 200)
   const skip = Math.max(Number.parseInt(offset) || 0, 0)
   const clauses = []
@@ -58,6 +61,10 @@ export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoid
     clauses.push('(original_date = ? OR original_date IS NULL)')
     params.push(originalDate)
   }
+  if (originalDate || scheduleSlot !== undefined) {
+    clauses.push('schedule_slot = ?')
+    params.push(readScheduleSlot(scheduleSlot))
+  }
   const [rows] = await pool.execute(
     `SELECT * FROM attendance ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ${pageSize + 1} OFFSET ${skip}`,
     params
@@ -68,6 +75,7 @@ export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoid
 export async function create(data, teacherScope, user) {
   if (!Array.isArray(data.studentIds) || !data.studentIds.length || new Set(data.studentIds).size !== data.studentIds.length) fail('请选择有效的正式课程学生')
   const requestedHours = data.hoursDeducted === undefined ? undefined : validateHours(data.hoursDeducted)
+  const requestedSlot = data.scheduleSlot === undefined ? null : readScheduleSlot(data.scheduleSlot)
   const conn = await pool.getConnection()
   let locked = false
   try {
@@ -76,27 +84,28 @@ export async function create(data, teacherScope, user) {
     await conn.beginTransaction()
     const [courseRows] = await conn.execute('SELECT archived_at, is_test FROM courses WHERE id = ?', [data.courseId])
     if (!courseRows.length || courseRows[0].archived_at) fail('归档课程不能新增点名')
-    const matches = (await listOccurrences(data.date, data.date, conn)).filter(item => item.courseId === data.courseId)
-    const occurrence = data.originalDate
-      ? matches.find(item => item.originalDate === data.originalDate)
-      : matches.length === 1 ? matches[0] : null
-    if (matches.length > 1 && !data.originalDate) fail('同日有多节该课程，请选择具体课次')
+    const matches = (await listOccurrences(data.date, data.date, conn)).filter(item => item.courseId === data.courseId &&
+      (!data.originalDate || item.originalDate === data.originalDate) &&
+      (requestedSlot === null || (item.scheduleSlot ?? PRIMARY_SLOT) === requestedSlot))
+    if (matches.length > 1) fail('同日有多节该课程，请选择具体课次')
+    const occurrence = matches[0]
     if (!occurrence) fail('所选日期没有该正式课程')
+    const scheduleSlot = occurrence.scheduleSlot ?? PRIMARY_SLOT
     const hours = requestedHours ?? validateHours(occurrence.hoursPerClass)
     if (teacherScope && occurrence.teacherId !== teacherScope) fail('只能点名自己的课程', 403)
     if (data.studentIds.some(id => !occurrence.studentIds.includes(id))) fail('点名名单只能包含正式课程学生')
     const [studentRows] = await conn.execute(`SELECT id, name FROM students WHERE id IN (${data.studentIds.map(() => '?').join(',')})`, data.studentIds)
     const studentNames = Object.fromEntries(studentRows.map(row => [row.id, row.name]))
-    const [duplicates] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND date = ?
+    const [duplicates] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND date = ? AND schedule_slot = ?
       AND (original_date = ? OR original_date IS NULL) AND voided_at IS NULL LIMIT 1 FOR UPDATE`,
-    [data.courseId, data.date, occurrence.originalDate])
+    [data.courseId, data.date, scheduleSlot, occurrence.originalDate])
     if (duplicates.length) fail('该课次已经点名', 409)
     const id = generateId()
     await conn.execute(
-      `INSERT INTO attendance (id, course_id, date, original_date, student_ids, hours_deducted, recorded_by, is_test,
+      `INSERT INTO attendance (id, course_id, date, original_date, schedule_slot, student_ids, hours_deducted, recorded_by, is_test,
        course_name_snapshot, teacher_name_snapshot, student_names_snapshot, original_student_ids,
-       start_time_snapshot, end_time_snapshot, teaching_teacher_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, data.courseId, data.date, occurrence.originalDate, JSON.stringify(data.studentIds), hours, teacherScope || null,
+       start_time_snapshot, end_time_snapshot, teaching_teacher_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, data.courseId, data.date, occurrence.originalDate, scheduleSlot, JSON.stringify(data.studentIds), hours, teacherScope || null,
        (data.isTest || courseRows[0].is_test) ? 1 : 0, occurrence.name, occurrence.teacherName,
        JSON.stringify(studentNames), JSON.stringify(data.studentIds), occurrence.startTime, occurrence.endTime, occurrence.teacherId]
     )

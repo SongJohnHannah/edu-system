@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { chromium } from '@playwright/test'
 
+async function openCourse(page, date, width) {
+  const cards = width < 600 ? page.locator('.agenda-card') : page.locator(`.day-lane[data-date="${date}"] .course-bar`)
+  await cards.filter({ hasText: '代课测试课程' }).first().click()
+  if (width < 600) await page.locator('.overlap-options button').filter({ hasText: '代课测试课程' }).click()
+}
+
 export async function verifySubstitutionUI({ base, date, ownerLogin, substituteLogin, api }) {
   const browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || undefined })
   try {
@@ -16,9 +22,7 @@ export async function verifySubstitutionUI({ base, date, ownerLogin, substituteL
         const errors = []
         page.on('pageerror', error => errors.push(error.message))
         await page.goto(`${base}/weekly-schedule?date=${date}`)
-        if (width < 600) await page.locator('.agenda-card').filter({ hasText: '代课测试课程' }).first().click()
-        else await page.locator(`.day-lane[data-date="${date}"] .overlap-region`).click()
-        await page.locator('.overlap-options button').filter({ hasText: '代课测试课程' }).click()
+        await openCourse(page, date, width)
         await page.getByRole('button', { name: '安排代课', exact: true }).click()
         const modal = page.locator('.substitution-modal')
         await modal.locator('.n-base-selection').click()
@@ -59,8 +63,7 @@ export async function verifySubstitutionUI({ base, date, ownerLogin, substituteL
       }, substituteLogin)
       const page = await substituteContext.newPage()
       await page.goto(`${base}/weekly-schedule?date=${date}`)
-      await page.locator(`.day-lane[data-date="${date}"] .overlap-region`).click()
-      await page.locator('.overlap-options button').filter({ hasText: '代课测试课程' }).click()
+      await openCourse(page, date, 1024)
       await page.locator('.substitution-label').filter({ hasText: '临时代课：' }).waitFor()
       assert.equal(await page.getByRole('button', { name: '更换代课老师' }).count(), 0)
       assert.equal(await page.getByRole('button', { name: '保存课程资料与名单' }).count(), 0)

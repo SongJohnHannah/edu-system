@@ -30,9 +30,10 @@ function storage(t, hour, minute = 0) {
       if (sql.startsWith('SELECT * FROM courses WHERE id') || sql.startsWith('SELECT archived_at, is_test FROM courses')) {
         return [data.courses.filter(course => course.id === params[0])]
       }
-      if (sql.startsWith('SELECT id FROM attendance')) return [data.attendance.filter(row => row.course_id === params[0] && row.date === params[1])]
+      if (sql.startsWith('SELECT id FROM attendance')) return [data.attendance.filter(row =>
+        row.course_id === params[0] && row.date === params[1] && row.schedule_slot === params[2] && row.original_date === params[3])]
       if (sql.startsWith('INSERT INTO attendance')) {
-        const columns = ['id', 'course_id', 'date', 'original_date', 'student_ids', 'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot', 'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
+        const columns = ['id', 'course_id', 'date', 'original_date', 'schedule_slot', 'student_ids', 'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot', 'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
         data.attendance.push({ ...Object.fromEntries(columns.map((key, index) => [key, params[index]])), created_at: new Date() })
         return [{ affectedRows: 1 }]
       }

@@ -143,9 +143,9 @@
               <label>课程名称 <OfficeInput v-model.trim="courseEdit.name" class="detail-input" type="text" maxlength="200" :disabled="loadingCourseEdit || !!courseEditError" /></label>
               <label>教室 <OfficeInput v-model.trim="courseEdit.classroom" class="detail-input" type="text" maxlength="100" :disabled="loadingCourseEdit || !!courseEditError" /></label>
               <label>每次课时 <OfficeInput v-model.number="courseEdit.hoursPerClass" class="detail-input" type="number" min="0.5" max="999.5" step="0.5" :disabled="loadingCourseEdit || !!courseEditError" /></label>
-              <label>开始时间 <NSelect v-model:value="courseEdit.startTime" :options="timeOptions" :disabled="loadingCourseEdit || !!courseEditError" /></label>
+              <label>开始时间 <NSelect v-model:value="courseEdit.startTime" :options="timeOptions" :disabled="!!selectedItem.scheduleSlot || loadingCourseEdit || !!courseEditError" /></label>
               <label>结束时间（自动计算） <OfficeInput :model-value="editEndTime" class="detail-input" type="text" readonly disabled placeholder="根据开始时间和课时自动计算" /></label>
-              <p class="hint">0.5 课时为 30 分钟，结束时间自动计算。资料中的时间修改应用于后续每周课程。</p>
+              <p class="hint">0.5 课时为 30 分钟，结束时间自动计算。<template v-if="!selectedItem.scheduleSlot">资料中的时间修改应用于后续每周课程。</template></p>
             </template>
             <p v-else>{{ selectedItem.classroom || '未设置教室' }} · 每次 {{ selectedItem.hoursPerClass ?? 1 }} 课时</p>
           </div>
@@ -204,15 +204,15 @@
         <p>原定：{{ move.item.date }} {{ move.item.startTime }}—{{ move.item.endTime }}</p>
         <label>新日期 <OfficeDatePicker v-model="move.targetDate" :min="moveMinDate" :max="moveMaxDate" @change="keepWithinWeek" /></label>
         <div class="move-times">
-          <label>开始时间 <NSelect v-model:value="move.startTime" :options="timeOptions" @update:value="keepDuration" /></label>
-          <label>结束时间（自动计算） <strong class="end-time-preview">{{ move.endTime }}</strong></label>
+          <label>开始时间 <NSelect v-model:value="move.startTime" :options="timeOptions" /></label>
+          <label>结束时间（自动计算） <strong class="end-time-preview">{{ moveEndTime }}</strong></label>
         </div>
         <template v-if="move.item.type === 'course'">
         <label>请选择调整范围（必选）</label>
         <NRadioGroup v-model:value="move.scope">
           <NSpace vertical><NRadio value="once">仅这一次，之后仍按原星期上课</NRadio><NRadio value="future">从这次起改为每周目标星期</NRadio></NSpace>
         </NRadioGroup>
-        <p class="move-note">{{ describeMove(move.item, move.targetDate, move.startTime, move.endTime, move.scope) }}</p>
+        <p class="move-note">{{ describeMove(move.item, move.targetDate, move.startTime, moveEndTime, move.scope) }}</p>
         <p class="move-note">预约中的试听学生需要先取消或重新安排，才能调整该课次。</p>
         </template>
         <p v-else class="move-note">仅调整本次独立试听，保留预约学生、教师、时长和备注；保存时检查时间冲突。</p>
@@ -223,8 +223,8 @@
 
     <NModal v-model:show="showDayMove" preset="card" class="move-modal" title="整天调课确认">
       <div class="move-body">
-        <p>把 {{ dayMove.sourceDate }} 的 {{ dayMoveCourses.length }} 节正式课程整体移到新日期，保留每节课的开始时间和课时，结束时间自动计算。</p>
-        <div class="day-move-list"><div v-for="item in dayMoveCourses" :key="item.id">{{ item.startTime }}—{{ item.endTime }} · {{ item.name }} · {{ item.teacherName }}</div></div>
+        <p>把 {{ dayMove.sourceDate }} 的 {{ dayMoveCourses.length }} 节正式课程整体移到新日期。每节课保留原开始时间，列表显示调课后的时间。</p>
+        <div class="day-move-list"><div v-for="item in dayMovePreviews" :key="item.id">{{ item.endTime ? `${item.startTime}—${item.endTime}` : '结束时间晚于22:30' }} · {{ item.name }} · {{ item.teacherName }}</div></div>
         <label>新日期 <OfficeDatePicker v-model="dayMove.targetDate" :min="moveMinDate" :max="moveMaxDate" /></label>
         <label>请选择整批调整范围（必选）</label>
         <NRadioGroup v-model:value="dayMove.scope"><NSpace vertical><NRadio value="once">仅这一次，后续仍按原星期上课</NRadio><NRadio value="future">从这次起，每周改到目标星期</NRadio></NSpace></NRadioGroup>
@@ -263,6 +263,7 @@ import SubstitutionModal from '../components/SubstitutionModal.vue'
 import { useAuthStore } from '../stores/auth.js'
 import { useToast } from '../composables/useToast.js'
 import { courseEndTime } from '../../shared/courseTime.js'
+import { occurrenceKey } from '../../shared/occurrenceKey.js'
 import { courseStudentLabel, prepareCourseRoster } from '../utils/courseRoster.js'
 
 const SLOT_PX = 24
@@ -330,7 +331,11 @@ const editEndTime = computed(() => courseEndTime(courseEdit.value.startTime, cou
 const showMove = ref(false)
 let moveRequest = 0
 const savingMove = ref(false)
-const move = ref({ item: null, targetDate: '', startTime: '', endTime: '', scope: null })
+const move = ref({ item: null, targetDate: '', startTime: '', scope: null })
+const moveEndTime = computed(() => {
+  const { item, startTime, targetDate } = move.value
+  return item ? movedEndTime(item, startTime, targetDate) : ''
+})
 const showDayMove = ref(false)
 let dayMoveRequest = 0
 const savingDayMove = ref(false)
@@ -360,8 +365,9 @@ const createWeekOptions = computed(() => weekGroups.value.map((week, index) => (
 function displayedWeek(date) { return weekGroups.value.find(week => date >= week.start && date <= week.end) }
 const moveMinDate = computed(() => [today.value, weekGroups.value[0].start].sort().at(-1))
 const moveMaxDate = computed(() => weekGroups.value[1].end)
-const dayMoveCourses = computed(() => (itemsByDate.value[dayMove.value.sourceDate] || []).filter(item => canEdit(item))
-  .map(item => ({ ...item, endTime: courseEndTime(item.startTime, item.hoursPerClass ?? 1) })))
+const dayMoveCourses = computed(() => (itemsByDate.value[dayMove.value.sourceDate] || []).filter(canEdit))
+const dayMovePreviews = computed(() => dayMoveCourses.value.map(item => ({ ...item,
+  endTime: movedEndTime(item, item.startTime, dayMove.value.targetDate) })))
 const hasPastDayCourse = computed(() => dayMoveCourses.value.some(isPast))
 const rulerTimes = Array.from({ length: 31 }, (_, i) => formatMinutes(START_MIN + i * 30))
 const timeOptions = rulerTimes.map(time => ({ label: time, value: time }))
@@ -384,15 +390,23 @@ function hasScheduleOverlap(item) {
   return allItems.value.some(other => other.id !== item.id && other.date === item.date && other.startTime < item.endTime && item.startTime < other.endTime)
 }
 function canDrag(item) { return canMoveItem(item) && !isPast(item) && (isBoardLayout.value || !hasScheduleOverlap(item)) }
-function itemDuration(item) { return item.type === 'trial' ? minutes(item.endTime) - minutes(item.startTime) : Number(item.hoursPerClass ?? 1) * 60 }
-function movedEndTime(item, startTime) {
-  if (item.type === 'course') return courseEndTime(startTime, item.hoursPerClass ?? 1)
-  const end = minutes(startTime) + itemDuration(item)
+function movedEndTime(item, startTime, targetDate) {
+  if (!startTime || !targetDate) return ''
+  if (item.type === 'course') {
+    const startsAt = `${targetDate} ${startTime}:00`
+    const version = item.hoursTimeline?.filter(detail => detail.effectiveAt <= startsAt).at(-1)
+    const hours = version?.hoursPerClass ?? item.hoursPerClass ?? 1
+    return courseEndTime(startTime, hours)
+  }
+  const end = minutes(startTime) + minutes(item.endTime) - minutes(item.startTime)
   return end <= END_MIN ? formatMinutes(end) : ''
 }
+function activeLinkedTrials(item) {
+  return bookings.value.filter(booking => booking.status === 'active' &&
+    occurrenceKey(booking.courseId, booking.occurrenceDate, booking.scheduleSlot) === item.id)
+}
 function courseBookingNames(item) {
-  return bookings.value.filter(booking => booking.status === 'active' && booking.courseId === item.courseId && booking.occurrenceDate === item.originalDate)
-    .map(booking => booking.studentName).join('、') || '点击查看试听预约详情'
+  return activeLinkedTrials(item).map(booking => booking.studentName).join('、') || '点击查看试听预约详情'
 }
 function canMoveWholeDay(date) {
   const courses = (itemsByDate.value[date] || []).filter(canEdit)
@@ -409,7 +423,7 @@ function describeMove(item, targetDate, startTime, endTime, scope) {
   if (targetDate === sourceDate && scope === 'once') return `仅将 ${sourceDate} 本次上课时间改为 ${startTime}—${endTime}；${nextOriginal}、${followingOriginal} 及以后仍按原时段上课。`
   if (targetDate === sourceDate) return `从 ${sourceDate} 起每周${weekdayName(targetDate)}调整为 ${startTime}—${endTime}（下次 ${addDays(targetDate, 7)}）；此前课次保持原样。`
   if (scope === 'once') return `仅将 ${sourceDate} 这节课移到 ${targetDate}；${nextOriginal}、${followingOriginal} 及以后仍按原星期上课。`
-  return `将 ${sourceDate} 这节课移到 ${targetDate}；此后每周${weekdayName(targetDate)}上课（下次 ${addDays(targetDate, 7)}）。${nextOriginal}、${followingOriginal} 及以后原星期不再上课。`
+  return `将 ${sourceDate} 这节课移到 ${targetDate}。此时段之后每周${weekdayName(targetDate)}上课（下次 ${addDays(targetDate, 7)}）。原时段在 ${nextOriginal}、${followingOriginal} 及以后的课次都改到新时段。`
 }
 function describeDayMove(sourceDate, targetDate, scope, courses) {
   if (!scope) return '请选择“仅这一次”或“此后每周”，确认后才会整批保存。'
@@ -494,10 +508,11 @@ const dropPreviews = computed(() => {
   if (!drag.value.target) return []
   if (drag.value.item) return [{ ...drag.value.item, ...drag.value.target }]
   return (itemsByDate.value[pointerOrigin?.sourceDate] || []).filter(canEdit)
-    .map(item => ({ ...item, ...drag.value.target, endTime: courseEndTime(item.startTime, item.hoursPerClass ?? 1) }))
+    .map(item => ({ ...item, ...drag.value.target,
+      endTime: movedEndTime(item, item.startTime, drag.value.target.date) })).filter(item => item.endTime)
 })
 const relatedTrials = computed(() => selectedItem.value?.type === 'course'
-  ? bookings.value.filter(b => b.status === 'active' && b.courseId === selectedItem.value.courseId && b.occurrenceDate === selectedItem.value.originalDate)
+  ? activeLinkedTrials(selectedItem.value)
   : [])
 function itemStyle(item) {
   const top = timeOffset(Math.min(END_MIN - 30, Math.max(START_MIN, minutes(item.startTime))))
@@ -608,14 +623,15 @@ async function openItem(item, chosen = false) {
   if (item.type === 'course' && canEdit(item)) {
     loadingCourseEdit.value = true
     try {
-      const nextAdjustments = await getScheduleAdjustments(item.courseId)
+      const nextAdjustments = await getScheduleAdjustments(item.courseId, item.scheduleSlot)
       if (request === detailRequest && showDetail.value) {
         const current = nextAdjustments.course
         if (current === null || current?.archivedAt) throw new Error('该课程不存在或已归档')
         if (current && !auth.isAdmin && current.teacherId !== auth.teacherId) throw new Error('该课程已移交，无法编辑')
         adjustments.value = nextAdjustments
         if (current) {
-          courseEdit.value = { name: current.name, classroom: current.classroom || '', startTime: current.upcomingSchedule?.startTime ?? current.startTime, hoursPerClass: current.hoursPerClass ?? 1 }
+          const startTime = item.scheduleSlot ? item.startTime : current.upcomingSchedule?.startTime ?? current.startTime
+          courseEdit.value = { name: current.name, classroom: current.classroom || '', startTime, hoursPerClass: current.hoursPerClass ?? 1 }
           const currentRoster = prepareCourseRoster(current.studentIds, students.value)
           rosterIds.value = currentRoster.studentIds
           excludedRosterStudents.value = currentRoster.excluded
@@ -636,7 +652,7 @@ async function removeSubstitution() {
   if (cancellingSubstitution.value || !selectedItem.value || !canEdit(selectedItem.value)) return false
   cancellingSubstitution.value = true
   try {
-    await cancelSubstitution(selectedItem.value.courseId, selectedItem.value.originalDate)
+    await cancelSubstitution(selectedItem.value.courseId, selectedItem.value.originalDate, selectedItem.value.scheduleSlot)
     showDetail.value = false; showCancelSubstitution.value = false
     toast.success('已取消本次代课')
     await refreshWeekAfterWrite('代课已取消')
@@ -656,7 +672,9 @@ async function saveCourseDetails() {
   if (!editEndTime.value) return toast.error('请检查开始时间和课时，结束时间不能晚于22:30')
   const request = detailRequest
   const courseId = selectedItem.value.courseId
-  const changes = { ...courseEdit.value, endTime: editEndTime.value, studentIds: [...rosterIds.value] }
+  const { startTime, ...details } = courseEdit.value
+  const changes = { ...details, studentIds: [...rosterIds.value],
+    ...(!selectedItem.value.scheduleSlot && { startTime, endTime: editEndTime.value }) }
   savingRoster.value = true
   try {
     await updateCourse(courseId, changes)
@@ -704,15 +722,11 @@ async function saveCreate() {
 function openMove(item, targetDate = item.date, startTime = item.startTime) {
   if (!canMoveItem(item) || isPast(item)) return
   moveRequest++
-  move.value = { item, targetDate, startTime, endTime: movedEndTime(item, startTime), scope: null }
+  move.value = { item, targetDate, startTime, scope: null }
   showDetail.value = false
   showMove.value = true
 }
 function editSelected() { openMove(selectedItem.value) }
-function keepDuration(value) {
-  if (!move.value.item) return
-  move.value.endTime = movedEndTime(move.value.item, value)
-}
 function keepWithinWeek() {
   if (move.value.targetDate < moveMinDate.value || move.value.targetDate > moveMaxDate.value) {
     move.value.targetDate = move.value.item.date; toast.error('仅可在当前显示的两周内调整')
@@ -720,26 +734,26 @@ function keepWithinWeek() {
 }
 async function saveMove() {
   const m = move.value
+  const endTime = moveEndTime.value
   const request = moveRequest
   if (savingMove.value) return
   if (m.item && isPast(m.item)) return toast.error('这节课已开始，不能再调课')
   if (!m.item || !canMoveItem(m.item)) return
   if (m.item.type === 'course' && !['once', 'future'].includes(m.scope)) return toast.error('请先选择调课范围')
-  if (!m.item || !m.targetDate || !m.startTime || !m.endTime || m.startTime >= m.endTime ||
-      m.endTime !== movedEndTime(m.item, m.startTime)) return toast.error('请检查开始时间和时长，结束时间不能晚于22:30')
+  if (!m.targetDate || !m.startTime || !endTime || m.startTime >= endTime) return toast.error('请检查开始时间和时长，结束时间不能晚于22:30')
   if (m.targetDate < moveMinDate.value || m.targetDate > moveMaxDate.value) return toast.error('仅可在当前显示的两周内调整')
   if (m.scope === 'future' && displayedWeek(m.targetDate)?.start !== displayedWeek(m.item.date)?.start &&
       displayedWeek(m.targetDate)?.start !== addDays(displayedWeek(m.item.date)?.start, 7)) return toast.error('跨周永久调课只可从下一周开始')
-  if (minutes(m.startTime) < START_MIN || minutes(m.endTime) > END_MIN) return toast.error('时间须在07:30—22:30之间')
+  if (minutes(m.startTime) < START_MIN || minutes(endTime) > END_MIN) return toast.error('时间须在07:30—22:30之间')
   if (new Date(`${m.targetDate}T${m.startTime}:00`) < new Date()) return toast.error('不能把课程调到过去的时段')
-  if (m.targetDate === m.item.date && m.startTime === m.item.startTime && m.endTime === m.item.endTime) return toast.error('调课日期和时间未改变')
+  if (m.targetDate === m.item.date && m.startTime === m.item.startTime && endTime === m.item.endTime) return toast.error('调课日期和时间未改变')
   savingMove.value = true
   try {
     if (m.item.type === 'trial') {
       await updateTrialBooking(m.item.id.slice('trial:'.length), { studentId: m.item.studentId, teacherId: m.item.teacherId,
-        date: m.targetDate, startTime: m.startTime, endTime: m.endTime, note: m.item.note || '', courseId: null, occurrenceDate: null })
-    } else await rescheduleCourse(m.item.courseId, { originalDate: m.item.originalDate, targetDate: m.targetDate,
-      startTime: m.startTime, endTime: m.endTime, scope: m.scope })
+        date: m.targetDate, startTime: m.startTime, endTime, note: m.item.note || '', courseId: null, occurrenceDate: null })
+    } else await rescheduleCourse(m.item.courseId, { originalDate: m.item.originalDate, scheduleSlot: m.item.scheduleSlot, targetDate: m.targetDate,
+      startTime: m.startTime, endTime, scope: m.scope })
     if (request === moveRequest) showMove.value = false
     const action = m.item.type === 'trial' ? '预约时间已保存' : '调课已保存'
     toast.success(action); await refreshWeekAfterWrite(action)
@@ -767,10 +781,12 @@ async function saveDayMove() {
   if (targetDate < moveMinDate.value || targetDate > moveMaxDate.value) return toast.error('仅可在当前显示的两周内调整')
   if (scope === 'future' && displayedWeek(targetDate)?.start !== displayedWeek(sourceDate)?.start &&
       displayedWeek(targetDate)?.start !== addDays(displayedWeek(sourceDate)?.start, 7)) return toast.error('跨周永久调课只可从下一周开始')
+  if (dayMovePreviews.value.some(item => !item.endTime)) return toast.error('调整后的课程结束时间不能晚于22:30')
   if (savingDayMove.value) return
+  const endTimes = Object.fromEntries(dayMovePreviews.value.filter(item => item.scheduleSlot).map(item => [item.id, item.endTime]))
   savingDayMove.value = true
   try {
-    const result = await rescheduleCourseDay({ sourceDate, targetDate, scope })
+    const result = await rescheduleCourseDay({ sourceDate, targetDate, scope, ...(Object.keys(endTimes).length && { endTimes }) })
     if (request === dayMoveRequest) showDayMove.value = false
     toast.success(`已整体调整 ${result.count} 节课程`)
     await refreshWeekAfterWrite('整天调课已保存')
@@ -845,7 +861,7 @@ function updateDragTarget() {
     const target = document.elementFromPoint(x, y)?.closest('[data-date]')
     const date = target?.dataset.date
     drag.value.target = date && date !== pointerOrigin.sourceDate && date >= today.value && displayedWeek(date) ? { date } : null
-    drag.value.preview = drag.value.target ? `整体移至 ${date}，保持原时段` : '拖到另一日期'
+    drag.value.preview = drag.value.target ? `整体移至 ${date}，保留开始时间` : '拖到另一日期'
     return
   }
   const lane = document.elementFromPoint(x, y)?.closest('.day-lane')
@@ -853,15 +869,15 @@ function updateDragTarget() {
   const box = lane.getBoundingClientRect()
   const offset = y - box.top
   const slot = slotOffsets.value.findIndex((top, index, offsets) => offset >= top && offset < offsets[index + 1])
-  const startMinute = START_MIN + slot * 30
-  const duration = itemDuration(pointerOrigin.item)
   const date = lane.dataset.date
-  if (slot < 0 || startMinute + duration > END_MIN || new Date(`${date}T${formatMinutes(startMinute)}:00`) < new Date()) {
+  const startTime = slot >= 0 ? formatMinutes(START_MIN + slot * 30) : ''
+  const endTime = movedEndTime(pointerOrigin.item, startTime, date)
+  if (!endTime || new Date(`${date}T${startTime}:00`) < new Date()) {
     drag.value.target = null; drag.value.preview = '此时段不可用'; return
   }
   const columns = isBoardLayout.value ? dayLaneCounts.value[date] || 1 : 1
   const laneIndex = Math.max(0, Math.min(columns - 1, Math.floor((x - box.left) / box.width * columns)))
-  drag.value.target = { date, startTime: formatMinutes(startMinute), endTime: formatMinutes(startMinute + duration), laneIndex }
+  drag.value.target = { date, startTime, endTime, laneIndex }
   drag.value.preview = `${date} ${drag.value.target.startTime}—${drag.value.target.endTime}`
 }
 function endPointer(event) {

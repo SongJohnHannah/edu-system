@@ -490,6 +490,79 @@ try {
   await student.remove('p1')
   const [history] = await pool.execute('SELECT id FROM trial_bookings WHERE id = ?', [booking.id])
   assert.equal(history.length, 1)
+
+  await pool.execute("INSERT INTO teachers (id, name, status) VALUES ('slots-teacher', '双时段教师', 'active')")
+  await pool.execute("INSERT INTO students (id, name, created_by, enrollment_stage) VALUES ('slots-student', '双时段学生', 'admin', 'enrolled')")
+  const dual = await course.create({ name: '双时段班', teacherId: 'slots-teacher', classroom: 'A101', weekday: 6,
+    startTime: '10:00', hoursPerClass: 1.5, studentIds: ['slots-student'], effectiveStartDate: secondSunday })
+  const additionalTime = { weekday: 7, startTime: '08:00' }
+  await assert.rejects(() => course.addSecondarySchedule(dual.id, additionalTime, 't1'), error => error.status === 403)
+  const result = await course.addSecondarySchedule(dual.id, additionalTime, 'slots-teacher')
+  assert.deepEqual(result.secondarySchedule, { weekday: 7, startTime: '08:00', endTime: '09:30' })
+  const projected = (await schedule.listOccurrences(schedule.addDays(currentSunday, -7), schedule.addDays(secondSunday, 6)))
+    .filter(row => row.courseId === dual.id)
+  assert.deepEqual(projected.map(row => [row.date, row.startTime, row.scheduleSlot ?? 1]), [
+    [currentSunday, '08:00', 2], [secondSunday, '08:00', 2], [schedule.addDays(secondSunday, 6), '10:00', 1]
+  ])
+  for (const row of projected) {
+    assert.equal(row.teacherId, 'slots-teacher')
+    assert.equal(row.classroom, 'A101')
+    assert.deepEqual(row.studentIds, ['slots-student'])
+    assert.equal(row.hoursPerClass, 1.5)
+  }
+  const secondSaturday = schedule.addDays(secondSunday, 6)
+  const moveSecond = { originalDate: secondSunday, targetDate: secondSaturday, scheduleSlot: 2, scope: 'once' }
+  await assert.rejects(() => schedule.reschedule(dual.id, { ...moveSecond, startTime: '10:30' }, 'slots-teacher'), /冲突/)
+  await schedule.reschedule(dual.id, { ...moveSecond, startTime: '12:30' }, 'slots-teacher')
+  const afterMove = (await schedule.listOccurrences(secondSaturday, secondSaturday)).filter(row => row.courseId === dual.id)
+  assert.deepEqual(afterMove.map(row => [row.originalDate, row.startTime]), [[secondSaturday, '10:00'], [secondSunday, '12:30']])
+  assert.deepEqual(await schedule.getAdjustments(dual.id), { once: [], future: [] })
+  const secondAdjustments = await schedule.getAdjustments(dual.id, 2)
+  await schedule.removeAdjustment(dual.id, 'once', secondAdjustments.once[0].id, 'slots-teacher')
+  assert.equal((await schedule.listOccurrences(secondSunday, secondSunday)).find(row => row.courseId === dual.id).startTime, '08:00')
+  const updatedDual = await course.update(dual.id, { hoursPerClass: 2 }, 'slots-teacher')
+  assert.equal(updatedDual.timeChange.effectiveDate, secondSaturday)
+  assert.equal(updatedDual.secondarySchedule.endTime, '09:30', 'the current slot still displays its effective hours')
+  const nextWeekRows = (await schedule.listOccurrences(schedule.addDays(secondSunday, 7), schedule.addDays(secondSunday, 13)))
+    .filter(row => row.courseId === dual.id)
+  assert.deepEqual(nextWeekRows.map(row => [row.startTime, row.endTime, row.hoursPerClass]), [
+    ['08:00', '10:00', 2], ['10:00', '12:00', 2]
+  ])
+  const moveSecondDay = { sourceDate: secondSunday, targetDate: schedule.addDays(secondSaturday, 2), scope: 'once' }
+  const secondId = `${dual.id}:${secondSunday}:2`
+  await assert.rejects(() => schedule.rescheduleDay({ ...moveSecondDay, endTimes: { [secondId]: '09:30' } }, 'slots-teacher'), /课时设置已更新/)
+  const movedSecondDay = await schedule.rescheduleDay({ ...moveSecondDay, endTimes: { [secondId]: '10:00' } }, 'slots-teacher')
+  assert.deepEqual(movedSecondDay.changes.map(row => [row.scheduleSlot, row.endTime]), [[2, '10:00']])
+  const movedSecond = (await schedule.listOccurrences(moveSecondDay.targetDate, moveSecondDay.targetDate)).find(row => row.id === secondId)
+  assert.equal(movedSecond.endTime, '10:00')
+  const movedSecondAdjustment = (await schedule.getAdjustments(dual.id, 2)).once[0]
+  await schedule.removeAdjustment(dual.id, 'once', movedSecondAdjustment.id, 'slots-teacher')
+  await pool.execute("INSERT INTO students (id, name, created_by, enrollment_stage) VALUES ('slots-trial', '双时段试听生', 'admin', 'pending')")
+  const futureSecondary = schedule.addDays(secondSunday, 7)
+  const linkedTrial = await trial.create({ studentId: 'slots-trial', teacherId: 'slots-teacher', courseId: dual.id,
+    date: futureSecondary, occurrenceDate: futureSecondary, scheduleSlot: 2 }, 'slots-teacher')
+  const pendingChange = (await schedule.getAdjustments(dual.id)).future[0]
+  await assert.rejects(() => schedule.removeAdjustment(dual.id, 'future', pendingChange.id, 'slots-teacher'), /试听预约/)
+  await trial.cancel(linkedTrial.id, 'slots-teacher')
+  const futureRollCall = await attendance.create({ courseId: dual.id, date: futureSecondary, originalDate: futureSecondary,
+    scheduleSlot: 2, studentIds: ['slots-student'] }, 'slots-teacher', { username: 'slots-teacher' })
+  await assert.rejects(() => schedule.removeAdjustment(dual.id, 'future', pendingChange.id, 'slots-teacher'), /点名/)
+  await attendance.remove(futureRollCall.id, 'slots-teacher', { username: 'slots-teacher' })
+  await schedule.removeAdjustment(dual.id, 'future', pendingChange.id, 'slots-teacher')
+  assert.equal((await schedule.listOccurrences(futureSecondary, futureSecondary)).find(row => row.courseId === dual.id).endTime, '09:30')
+
+  const sameDateSlots = await course.create({ name: '课时分时生效', teacherId: 'slots-teacher', weekday: 6,
+    startTime: '19:00', hoursPerClass: 1.5, studentIds: ['slots-student'], effectiveStartDate: secondSunday })
+  await course.addSecondarySchedule(sameDateSlots.id, { weekday: 6, startTime: '16:30' }, 'slots-teacher')
+  const earlierTrial = await trial.create({ studentId: 'slots-trial', teacherId: 'slots-teacher', courseId: sameDateSlots.id,
+    date: secondSaturday, occurrenceDate: secondSaturday, scheduleSlot: 2 }, 'slots-teacher')
+  const plannedHours = await course.update(sameDateSlots.id, { hoursPerClass: 2 }, 'slots-teacher')
+  assert.equal(plannedHours.timeChange.effectiveDate, secondSaturday)
+  const getEarlierLesson = async () => (await schedule.listOccurrences(secondSaturday, secondSaturday))
+    .find(row => row.courseId === sameDateSlots.id && row.scheduleSlot === 2)
+  assert.equal((await getEarlierLesson()).endTime, earlierTrial.endTime)
+  await assert.rejects(() => course.update(sameDateSlots.id, { startTime: '14:00', hoursPerClass: 2 }, 'slots-teacher'), /试听预约/)
+  assert.equal((await getEarlierLesson()).endTime, earlierTrial.endTime)
   process.stdout.write('shared schedule integration passed\n')
 } catch (error) {
   if (error.code === 'ER_DBACCESS_DENIED_ERROR') {

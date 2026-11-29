@@ -47,7 +47,8 @@ async function save() {
   saving.value = true; error.value = ''
   try {
     await arrangeSubstitution(props.occurrence.courseId, {
-      originalDate: props.occurrence.originalDate, teacherId: teacherId.value, reason: reason.value,
+      originalDate: props.occurrence.originalDate, scheduleSlot: props.occurrence.scheduleSlot,
+      teacherId: teacherId.value, reason: reason.value,
       acknowledgedConflicts: conflicts.value.map(row => row.id)
     })
     emit('update:show', false); emit('saved')

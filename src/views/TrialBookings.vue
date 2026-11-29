@@ -81,6 +81,7 @@ import { NButton, NCard, NInput, NModal, NSelect, NTag } from 'naive-ui'
 import { getStudents, getTeachers, getCourseOccurrences, getTrialBookings, addTrialBooking, updateTrialBooking, cancelTrialBooking } from '../utils/storage.js'
 import { useAuthStore } from '../stores/auth.js'
 import { useToast } from '../composables/useToast.js'
+import { occurrenceKey } from '../../shared/occurrenceKey.js'
 
 const auth = useAuthStore()
 const toast = useToast()
@@ -193,7 +194,7 @@ async function openEdit(booking) {
   const sequence = ++editorSequence
   editingId.value = booking.id
   form.value = { studentId: booking.studentId, teacherId: booking.teacherId, date: booking.date,
-    occurrenceKey: booking.courseId ? `${booking.courseId}:${booking.occurrenceDate}` : null,
+    occurrenceKey: booking.courseId ? occurrenceKey(booking.courseId, booking.occurrenceDate, booking.scheduleSlot) : null,
     startTime: booking.startTime, endTime: booking.endTime, note: booking.note || '' }
   await loadOccurrences()
   if (sequence !== editorSequence) return
@@ -209,7 +210,8 @@ async function save() {
   if (f.occurrenceKey && !occurrence) return toast.error('原预约关联的课次已变化，请重新选择对应课程')
   if (new Date(`${f.date}T${occurrence?.startTime || f.startTime}:00`) <= new Date()) return toast.error('不能预约已开始的时段')
   const payload = { studentId: f.studentId, teacherId: f.teacherId, date: f.date, startTime: f.startTime,
-    endTime: f.endTime, note: f.note, courseId: occurrence?.courseId || null, occurrenceDate: occurrence?.originalDate || null }
+    endTime: f.endTime, note: f.note, courseId: occurrence?.courseId || null, occurrenceDate: occurrence?.originalDate || null,
+    scheduleSlot: occurrence?.scheduleSlot }
   const editor = editorSequence
   const bookingId = editingId.value
   saving.value = true
