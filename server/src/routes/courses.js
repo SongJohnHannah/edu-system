@@ -35,6 +35,7 @@ router.post('/', filterByTeacher, async (req, res, next) => {
 })
 
 router.post('/reschedule-day', filterByTeacher, async (req, res, next) => {
+  if (!Array.isArray(req.body?.occurrences)) return res.status(400).json({ error: '请刷新课表后重新确认整天调课的课次' })
   try { res.json(await scheduleService.rescheduleDay(req.body, req.teacherScope)) }
   catch (err) { next(err) }
 })
@@ -60,6 +61,18 @@ router.post('/:id/reschedule', filterByTeacher, async (req, res, next) => {
 router.post('/:id/secondary-schedule', filterByTeacher, async (req, res, next) => {
   try {
     res.json(await courseService.addSecondarySchedule(req.params.id, req.body ?? {}, req.teacherScope))
+  } catch (err) { next(err) }
+})
+
+router.put('/:id/additional-schedules', filterByTeacher, async (req, res, next) => {
+  try {
+    res.json(await courseService.updateAdditionalSchedules(req.params.id, req.body ?? {}, req.teacherScope))
+  } catch (err) { next(err) }
+})
+
+router.post('/:id/additional-schedules/preview', filterByTeacher, async (req, res, next) => {
+  try {
+    res.json(await courseService.previewAdditionalSchedules(req.params.id, req.body ?? {}, req.teacherScope))
   } catch (err) { next(err) }
 })
 

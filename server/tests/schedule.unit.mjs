@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { occurrencesFromState, weekStartOf, addDays, assertCourseFutureAvailable, firstFutureCourseDate, validateSlot, listOccurrences } from '../src/services/scheduleService.js'
+import pool from '../src/config/database.js'
+import { occurrencesFromState, weekStartOf, addDays, assertCourseFutureAvailable, firstFutureCourseDate, validateSlot, listOccurrences, getAdjustments, reschedule } from '../src/services/scheduleService.js'
 
 const base = {
   id: 'course-1', name: '语文', teacher_id: 'teacher-1', weekday: 1,
@@ -37,6 +38,87 @@ test('week starts on Sunday and base course repeats', () => {
   assert.equal(weekStartOf('2026-10-05'), '2026-10-04')
   const rows = occurrencesFromState(state(), '2026-10-04', '2026-10-17')
   assert.deepEqual(rows.map(r => r.date), ['2026-10-05', '2026-10-12'])
+})
+
+test('a primary one-time move uses the duration effective at its target start', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2030-01-06T08:00:00') })
+  const originalDate = '2030-01-07'
+  const targetDate = '2030-01-08'
+  const detailVersions = [
+    { ...base, course_id: base.id, effective_at: '1000-01-01', hours_per_class: 1 },
+    { ...base, course_id: base.id, effective_at: `${targetDate} 10:00:00`, hours_per_class: 2 }
+  ]
+  const changes = []
+  const conn = {
+    async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+    async execute(sql, values) {
+      if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }]]
+      if (sql.startsWith('SELECT * FROM courses')) return [[base]]
+      if (sql.includes('FROM course_detail_versions')) return [detailVersions]
+      if (sql.startsWith('SELECT * FROM course_occurrence_changes')) return [changes]
+      if (sql.startsWith('INSERT INTO course_occurrence_changes')) {
+        const [id, course_id, additional_schedule_id, original_date, target_date, start_time, end_time] = values
+        changes.push({ id, course_id, additional_schedule_id, original_date, target_date, start_time, end_time })
+      }
+      return [[]]
+    }
+  }
+  t.mock.method(pool, 'getConnection', async () => conn)
+  const move = { originalDate, targetDate, startTime: '17:00', scope: 'once' }
+  const [original] = await listOccurrences(originalDate, targetDate, conn)
+  assert.deepEqual(original.hoursTimeline?.map(row => row.hoursPerClass), [1, 2])
+  await assert.rejects(reschedule(base.id, { ...move, expectedEndTime: '18:00' }), error => error.status === 409)
+  assert.equal((await reschedule(base.id, { ...move, endTime: '18:00' })).endTime, '19:00')
+  const [moved] = await listOccurrences(targetDate, targetDate, conn)
+  assert.deepEqual([moved.startTime, moved.endTime, moved.hoursPerClass], ['17:00', '19:00', 2])
+})
+
+test('fixed adjustments in the first week appear while the migrated initial timetable stays out of history', async t => {
+  const additional = { id: 2, course_id: base.id, effective_week_start: '2030-01-06',
+    weekday: 2, start_time: '08:00', end_time: '09:00' }
+  let version = { ...additional, id: 'initial-version', additional_schedule_id: 2 }
+  t.mock.method(pool, 'execute', async sql => {
+    if (sql.includes('FROM course_schedule_versions')) return [[version]]
+    if (sql.includes('FROM course_additional_schedules')) return [[additional]]
+    return [[]]
+  })
+
+  assert.deepEqual((await getAdjustments(base.id, 2)).future, [])
+  version = { ...version, weekday: 3, start_time: '09:30', end_time: '10:30' }
+  const { future } = await getAdjustments(base.id, 2)
+  assert.deepEqual(future.map(row => [row.effective_week_start, row.weekday, row.start_time]), [['2030-01-06', 3, '09:30']])
+})
+
+test('one class can meet every day of the week with a distinct record for each time', () => {
+  const week = '2026-10-04'
+  const additionalSchedules = [2, 3, 4, 5, 6, 7].map(weekday => ({ course_id: base.id, id: weekday,
+    effective_week_start: week, weekday, start_time: '09:00', end_time: '10:00' }))
+  const rows = occurrencesFromState({ ...state(), additionalSchedules }, week, '2026-10-10')
+  assert.deepEqual(rows.map(row => row.date), Array.from({ length: 7 }, (_, index) => addDays(week, index)))
+  assert.equal(new Set(rows.map(row => row.id)).size, 7)
+  assert.ok(rows.every(row => row.teacherId === base.teacher_id && row.studentIds[0] === 's1' && row.hoursPerClass === 1))
+})
+
+test('cancelling an unused time added after its start hides it and keeps scheduled or recorded history', async () => {
+  const date = '2026-11-30'
+  const slot = { course_id: base.id, weekday: 1, effective_week_start: '2026-11-29',
+    created_at: `${date} 11:04:26`, cancelled_at: `${date} 11:05:00` }
+  const conn = { execute: async sql => {
+    if (sql === 'SELECT * FROM courses') return [[{ ...base, start_time: '13:00', end_time: '14:00' }]]
+    if (sql === 'SELECT * FROM course_additional_schedules') return [[
+      { ...slot, id: 3, start_time: '07:30', end_time: '08:30' },
+      { ...slot, id: 4, start_time: '08:30', end_time: '09:30' },
+      { ...slot, id: 5, start_time: '09:30', end_time: '10:30', created_at: '2026-11-29 12:00:00' },
+      { ...slot, id: 6, start_time: '10:30', end_time: '11:30', created_at: `${date} 11:50:00`, cancelled_at: null },
+      { ...slot, id: 7, start_time: '11:30', end_time: '12:30', created_at: `${date} 11:40:00`, cancelled_at: `${date} 11:45:00` }
+    ]]
+    if (sql.includes('FROM attendance')) return [[{ course_id: base.id, additional_schedule_id: 4, occurrence_date: date }]]
+    return [[]]
+  } }
+  const occurrences = await listOccurrences(date, date, conn)
+  assert.deepEqual(occurrences.map(row => [row.scheduleSlot ?? 1, row.startTime]), [
+    [4, '08:30'], [5, '09:30'], [6, '10:30'], [1, '13:00']
+  ])
 })
 
 test('the year-1000 history baseline stays before current weeks and advances normally', async () => {
@@ -98,6 +180,31 @@ test('permanent Saturday to next Tuesday begins Tuesday once and then repeats ev
   assert.deepEqual(rows.map(row => [row.originalDate, row.date]), [
     ['2026-10-10', '2026-10-13'], ['2026-10-20', '2026-10-20'], ['2026-10-27', '2026-10-27']
   ])
+})
+
+test('editing the first moved class preserves its identity and suppresses the old time in a single-day read', async () => {
+  const additional = { course_id: base.id, id: 3, effective_week_start: '2026-10-04',
+    weekday: 6, start_time: '19:00', end_time: '20:00' }
+  const version = { course_id: base.id, id: 'cross-week', additional_schedule_id: 3,
+    effective_week_start: '2026-10-11', weekday: 2, start_time: '09:00', end_time: '10:00' }
+  const change = { course_id: base.id, id: version.id, additional_schedule_id: 3, original_date: '2026-10-10',
+    target_date: '2026-10-14', start_time: '10:30', end_time: '11:30' }
+  const conn = { execute: async (sql, args) => {
+    if (sql === 'SELECT * FROM courses') return [[base]]
+    if (sql === 'SELECT * FROM course_additional_schedules') return [[additional]]
+    if (sql.includes('FROM course_schedule_versions')) return [[version]]
+    if (sql.includes('FROM course_occurrence_changes')) {
+      const [firstOriginal, lastOriginal, firstTarget, lastTarget] = args
+      const fits = (date, first, last) => first <= date && date <= last
+      return [fits(change.original_date, firstOriginal, lastOriginal) || fits(change.target_date, firstTarget, lastTarget) ? [change] : []]
+    }
+    return [[]]
+  } }
+  const times = async date => (await listOccurrences(date, date, conn))
+    .filter(row => row.scheduleSlot === 3).map(row => [row.originalDate, row.startTime])
+  assert.deepEqual(await times('2026-10-13'), [])
+  assert.deepEqual(await times('2026-10-14'), [['2026-10-10', '10:30']])
+  assert.deepEqual(await times('2026-10-20'), [['2026-10-20', '09:00']])
 })
 
 test('future version changes subsequent weeks while past weeks retain baseline', () => {

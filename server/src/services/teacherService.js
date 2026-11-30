@@ -203,7 +203,7 @@ export async function updateStatus(id, status) {
       if (trials.length) throw Object.assign(new Error('请先处理该教师未来的试听预约'), { status: 409 })
       const [substitutions] = await conn.execute(`SELECT s.id, COALESCE(m.target_date, s.original_date) AS actual_date FROM course_substitutions s
         JOIN courses c ON c.id = s.course_id LEFT JOIN course_occurrence_changes m
-          ON m.course_id = s.course_id AND m.original_date = s.original_date AND m.schedule_slot = s.schedule_slot
+          ON m.course_id = s.course_id AND m.original_date = s.original_date AND m.additional_schedule_id = s.additional_schedule_id
         WHERE s.teacher_id = ? AND s.status = 'active' AND c.archived_at IS NULL
         AND COALESCE(m.target_date, s.original_date) >= ?`, [id, future.params[0]])
       const futureSubstitution = substitutions.some(row => iso(row.actual_date) > future.params[0])

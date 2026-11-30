@@ -160,7 +160,7 @@
           <div class="handover-course-list">
             <label class="handover-course-item" v-for="course in handoverCourses" :key="course.id">
               <input type="checkbox" :value="course.id" v-model="handoverSelectedCourses" />
-              <span>{{ course.name }}（{{ courseTimeLabel(course) }}<template v-if="course.secondarySchedule">、{{ courseTimeLabel(course.secondarySchedule) }}</template>）</span>
+              <span>{{ course.name }}（{{ [course, ...(course.additionalSchedules || [])].map(courseTimeLabel).join('、') }}）</span>
             </label>
           </div>
         </div>

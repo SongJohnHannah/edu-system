@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { mock } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import mysql from 'mysql2/promise'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
+import { addDays, weekStartOf } from '../src/utils/scheduleDates.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 if (process.env.TEST_ISOLATED_MYSQL !== '1' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3307') {
@@ -13,6 +15,9 @@ if (process.env.TEST_ISOLATED_MYSQL !== '1' || process.env.DB_HOST !== '127.0.0.
 }
 
 const name = `edu_system_test_attendance_${process.pid}_${Date.now()}`
+const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+const legacyWeek = addDays(weekStartOf(`${date.slice(0, 7)}-01`), -7)
+const legacyDate = addDays(legacyWeek, 2)
 const config = {
   host: '127.0.0.1', port: 3307, user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '', multipleStatements: true, timezone: '+08:00'
@@ -31,13 +36,28 @@ try {
     let sql = await fs.readFile(path.join(root, 'migrations', file), 'utf8')
     if (file.startsWith('001_')) sql = sql.replace(/CREATE DATABASE IF NOT EXISTS edu_system[^;]*;/i, '').replace(/USE edu_system;/i, '')
     if (file.startsWith('002_')) continue
+    if (file.startsWith('017_')) {
+      await migration.execute("INSERT INTO teachers (id, name, status) VALUES ('legacy-teacher', '迁移测试老师', 'active')")
+      await migration.execute(`INSERT INTO students (id, name, total_hours, used_hours, created_by)
+        VALUES ('legacy-student', '迁移测试学生', 8, 1, 'admin')`)
+      await migration.execute(`INSERT INTO courses (id, name, teacher_id, weekday, start_time, end_time, student_ids, created_at, effective_start_date)
+        VALUES ('legacy-course', '旧版新增时段班级', 'legacy-teacher', 1, '11:00', '12:00', '["legacy-student"]', ?, ?)`,
+      [`${legacyWeek} 00:00:00`, legacyWeek])
+      await migration.execute(`INSERT INTO course_schedule_versions (id, course_id, schedule_slot, effective_week_start, weekday, start_time, end_time, created_at)
+        VALUES ('legacy-version', 'legacy-course', 2, ?, 2, '11:00', '12:00', ?)`, [legacyWeek, `${legacyWeek} 00:00:01`])
+      await migration.execute(`INSERT INTO attendance (id, course_id, date, original_date, schedule_slot, student_ids, hours_deducted,
+        course_name_snapshot, start_time_snapshot, end_time_snapshot, teaching_teacher_id)
+        VALUES ('legacy-attendance', 'legacy-course', ?, ?, 2, '["legacy-student"]', 1, '旧版新增时段班级', '11:00', '12:00', 'legacy-teacher')`,
+      [legacyDate, legacyDate])
+      await migration.execute(`INSERT INTO hour_records (id, student_id, type, hours, related_id) VALUES
+        ('legacy-deduction', 'legacy-student', 'deduct', 1, 'legacy-attendance')`)
+    }
     await migration.query(sql)
   }
 
   const password = randomBytes(18).toString('base64url')
   await migration.execute('INSERT INTO users (id, username, password_hash, role, display_name) VALUES (?, ?, ?, ?, ?)',
     ['admin-1', 'isolated-attendance-admin', await bcrypt.hash(password, 10), 'admin', '测试管理员'])
-  const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
   const weekday = new Date(`${date}T12:00:00+08:00`).getUTCDay() || 7
   await migration.execute("INSERT INTO teachers (id, name, status) VALUES ('teacher-1', '林老师', 'active')")
   await migration.execute(`INSERT INTO students (id, name, total_hours, used_hours, status, created_by, enrollment_stage)
@@ -73,6 +93,14 @@ try {
   page.setDefaultTimeout(15000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  const selectAttendanceDate = async value => {
+    const input = page.locator('.select-course .office-date-picker input')
+    await input.fill(value)
+    await Promise.all([
+      page.waitForResponse(response => response.ok() && response.url().endsWith(`/courses/occurrences?start=${value}&end=${value}`)),
+      input.press('Enter')
+    ])
+  }
   await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
   await page.locator('.select-course .search-select').waitFor({ state: 'visible' })
   await page.locator('.select-course .search-select').click()
@@ -98,7 +126,8 @@ try {
   assert.equal(Number(recordRows[0].hours_deducted), 2.5)
   const [deductions] = await pool.execute("SELECT hours FROM hour_records WHERE related_id = ? AND type = 'deduct' ORDER BY student_id", [id])
   assert.deepEqual(deductions.map(row => Number(row.hours)), [2.5, 2.5])
-  const balances = async () => (await pool.execute('SELECT id, used_hours FROM students ORDER BY id'))[0].map(row => Number(row.used_hours))
+  const balances = async () => (await pool.execute("SELECT used_hours FROM students WHERE id IN ('student-1', 'student-2') ORDER BY id"))[0]
+    .map(row => Number(row.used_hours))
   assert.deepEqual(await balances(), [3.5, 2.5])
   const staleSelection = await fetch(`${base}/edusystem/api/attendance/${id}/remove-students`, {
     method: 'POST', headers: { Authorization: `Bearer ${login.accessToken}`, 'Content-Type': 'application/json' },
@@ -164,15 +193,15 @@ try {
   await page.locator('.n-base-select-option').filter({ hasText: weekdayLabel }).click()
   await addSchedule.locator('.form-group').filter({ has: page.getByText('开始时间', { exact: true }) }).locator('.search-select').click()
   await page.locator('.n-base-select-option').getByText(secondStart, { exact: true }).click()
-  assert.equal(await addSchedule.getByLabel('结束时间（自动计算）').inputValue(), secondEnd)
+  await expect(addSchedule.getByLabel('结束时间（自动计算）')).toHaveValue(secondEnd)
   await addSchedule.getByRole('button', { name: '保存', exact: true }).click()
   await card.getByText(`${weekdayLabel} ${secondStart}-${secondEnd}`, { exact: true }).waitFor()
   assert.deepEqual(await card.locator('.course-time').allTextContents(), [
     `${weekdayLabel} 09:00-10:30`, `${weekdayLabel} ${secondStart}-${secondEnd}`
   ])
-  assert.equal(await card.getByRole('button', { name: '添加上课时间' }).count(), 0)
+  await card.getByRole('button', { name: '添加上课时间' }).waitFor()
   assert.equal((await post(scheduleEndpoint, { weekday, startTime: secondStart })).status, 200)
-  assert.equal((await post(scheduleEndpoint, { weekday, startTime: '16:00' })).status, 409)
+  assert.equal((await post(scheduleEndpoint, { weekday, startTime: '11:30' })).status, 409)
   assert.deepEqual(await balances(), [2.5, 1.5])
 
   await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
@@ -184,9 +213,9 @@ try {
   assert.equal(await hours.inputValue(), '1.5')
   await confirm.getByRole('button', { name: '确认点名' }).click()
   await page.locator('.history-item').getByText(`${date} ${secondStart}—${secondEnd}`, { exact: true }).waitFor()
-  const [both] = await pool.execute(`SELECT schedule_slot, hours_deducted, student_ids FROM attendance
-    WHERE course_id = 'course-1' AND date = ? AND voided_at IS NULL ORDER BY schedule_slot`, [date])
-  assert.deepEqual(both.map(row => [row.schedule_slot, Number(row.hours_deducted), ids(row.student_ids)]),
+  const [both] = await pool.execute(`SELECT additional_schedule_id, hours_deducted, student_ids FROM attendance
+    WHERE course_id = 'course-1' AND date = ? AND voided_at IS NULL ORDER BY additional_schedule_id`, [date])
+  assert.deepEqual(both.map(row => [row.additional_schedule_id, Number(row.hours_deducted), ids(row.student_ids)]),
     [[1, 1.5, ['student-1', 'student-2']], [2, 1.5, ['student-1', 'student-2']]])
   assert.deepEqual(await balances(), [4, 3])
   const duplicate = await post('attendance', { courseId: 'course-1', date, originalDate: date, scheduleSlot: 2, studentIds: ['student-1'] })
@@ -194,7 +223,7 @@ try {
   assert.deepEqual(await balances(), [4, 3])
 
   // Both slots have the same original date. Moving the first card must use its own schedule identity.
-  const [secondaryBefore] = await pool.execute("SELECT * FROM course_schedule_versions WHERE course_id = 'course-1' AND schedule_slot = 2")
+  const [secondaryBefore] = await pool.execute("SELECT * FROM course_additional_schedules WHERE course_id = 'course-1' AND id = 2")
   assert.equal(secondaryBefore.length, 1)
   const schedule = await import('../src/services/scheduleService.js')
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -240,7 +269,7 @@ try {
       assert.deepEqual([extra.date, extra.startTime, extra.endTime], [secondDate, secondStart, secondEnd])
     }
   }
-  const [secondaryAfter] = await pool.execute("SELECT * FROM course_schedule_versions WHERE course_id = 'course-1' AND schedule_slot = 2")
+  const [secondaryAfter] = await pool.execute("SELECT * FROM course_additional_schedules WHERE course_id = 'course-1' AND id = 2")
   assert.deepEqual(secondaryAfter, secondaryBefore)
   assert.deepEqual(await balances(), [4, 3])
 
@@ -264,6 +293,24 @@ try {
   })
   assert.equal(update.status, 200)
   assert.equal((await update.json()).timeChange.effectiveDate, hoursChangeDate)
+
+  const newTime = { weekday: 2, startTime: '08:00' }
+  const newTimePath = `courses/${hoursCourse.id}/additional-schedules`
+  const weekOfCreation = schedule.weekStartOf(date)
+  const previewResponse = await post(`${newTimePath}/preview`, { additions: [newTime] })
+  assert.equal(previewResponse.status, 200)
+  const [preview] = await previewResponse.json()
+  assert.deepEqual(preview, { endTime: '09:30', effectiveWeekStart: weekOfCreation })
+  const saveNewTime = previewFields => fetch(`${base}/edusystem/api/${newTimePath}`, {
+    method: 'PUT', headers, body: JSON.stringify({ additions: [{ ...newTime, ...previewFields }] })
+  })
+  assert.equal((await saveNewTime({ ...preview, endTime: '10:00' })).status, 409)
+  const savedNewTime = await saveNewTime(preview)
+  assert.equal(savedNewTime.status, 200)
+  const newTimeDate = addDays(weekOfCreation, 2)
+  const newOccurrence = (await schedule.listOccurrences(newTimeDate, newTimeDate))
+    .find(row => row.courseId === hoursCourse.id && row.startTime === newTime.startTime)
+  assert.equal(newOccurrence.endTime, preview.endTime)
 
   for (const [scope, label] of [
     ['once', '仅这一次，之后仍按原星期上课'],
@@ -313,14 +360,13 @@ try {
       assert.equal(changes.once[0].end_time, '10:00')
       await schedule.removeAdjustment(hoursCourse.id, 'once', changes.once[0].id)
     } else {
+      const staleAttendance = await post('attendance', { courseId: hoursCourse.id, date: moved.date,
+        originalDate: moved.originalDate, scheduleSlot: 2, studentIds: ['hours-student'],
+        hoursDeducted: 1.5, expectedHoursPerClass: 1.5 })
+      assert.equal(staleAttendance.status, 409)
+      assert.match((await staleAttendance.json()).error, /课程默认课时已更新/)
       await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
-      const rollCallDate = page.locator('.select-course .office-date-picker input')
-      await rollCallDate.fill(moved.date)
-      await Promise.all([
-        page.waitForResponse(response => response.ok() &&
-          response.url().endsWith(`/courses/occurrences?start=${moved.date}&end=${moved.date}`)),
-        rollCallDate.press('Enter')
-      ])
+      await selectAttendanceDate(moved.date)
       await page.locator('.select-course .search-select').click()
       await page.locator('.n-base-select-option').filter({ hasText: '08:00—10:00 · 跨课时生效日调课' }).click()
       await form.getByText('课时测试学生').waitFor({ state: 'visible' })
@@ -337,8 +383,8 @@ try {
         return rows.map(row => [row.id, Number(row.used_hours), Number(row.gift_used_hours)])
       }
       assert.deepEqual(await usedHoursByType(), [['hours-gift-student', 0, 2], ['hours-student', 2, 0]])
-      const [[record]] = await pool.execute('SELECT id, schedule_slot, hours_deducted, gift_student_ids FROM attendance WHERE course_id = ?', [hoursCourse.id])
-      assert.deepEqual([record.schedule_slot, Number(record.hours_deducted)], [2, 2])
+      const [[record]] = await pool.execute('SELECT id, additional_schedule_id, hours_deducted, gift_student_ids FROM attendance WHERE course_id = ?', [hoursCourse.id])
+      assert.deepEqual([record.additional_schedule_id, Number(record.hours_deducted)], [2, 2])
       assert.deepEqual(ids(record.gift_student_ids), ['hours-gift-student'])
       const [charges] = await pool.execute('SELECT hours_type, hours FROM hour_records WHERE related_id = ? ORDER BY student_id', [record.id])
       assert.deepEqual(charges.map(row => [row.hours_type, Number(row.hours)]), [['gift', 2], ['normal', 2]])
@@ -349,8 +395,164 @@ try {
       assert.deepEqual(await usedHoursByType(), [['hours-gift-student', 0, 0], ['hours-student', 2, 0]])
     }
   }
+  // Add a full week and another class on Monday in one dialog save.
+  const dailyResponse = await post('courses', { name: '每天排课班级', teacherId: 'hours-teacher', weekday: 1,
+    startTime: '12:00', hoursPerClass: 1, studentIds: ['hours-student'], effectiveStartDate: nextWeek })
+  assert.equal(dailyResponse.status, 201)
+  const daily = await dailyResponse.json()
+  const dailyCard = page.locator('.course-card').filter({ hasText: daily.name })
+  const scheduleModal = page.locator('.schedule-modal')
+  await page.goto(`${base}/courses`, { waitUntil: 'domcontentloaded' })
+  await dailyCard.getByRole('button', { name: '添加上课时间' }).click()
+  await scheduleModal.waitFor({ state: 'visible' })
+  const pickScheduleValue = async (select, value) => {
+    const menu = page.locator('.n-base-select-menu:visible')
+    await menu.first().waitFor({ state: 'hidden' })
+    await select.click()
+    await menu.getByText(value, { exact: true }).click()
+    await menu.first().waitFor({ state: 'hidden' })
+  }
+  const slots = ['星期二', '星期三', '星期四', '星期五', '星期六', '星期日', '星期一']
+  for (const [index, label] of slots.entries()) {
+    if (index) await scheduleModal.getByRole('button', { name: '添加一行' }).click()
+    const row = scheduleModal.locator('.schedule-entry').nth(index)
+    await pickScheduleValue(row.locator('.search-select').first(), label)
+    await pickScheduleValue(row.locator('.search-select').nth(1), index === 6 ? '11:00' : '12:00')
+  }
+  await scheduleModal.getByRole('button', { name: '保存', exact: true }).click()
+  await scheduleModal.waitFor({ state: 'hidden' })
+  const dailyOccurrences = async () => (await schedule.listOccurrences(nextWeek, addDays(nextWeek, 6)))
+    .filter(row => row.courseId === daily.id)
+  const allEight = await dailyOccurrences()
+  assert.equal(allEight.length, 8)
+  assert.equal(new Set(allEight.map(row => row.date)).size, 7)
+  assert.equal(new Set(allEight.map(row => row.id)).size, 8)
+
+  // Reopen the list, which excludes the original time. Deleting a row retires only that time.
+  await dailyCard.getByRole('button', { name: '添加上课时间' }).click()
+  await scheduleModal.waitFor({ state: 'visible' })
+  assert.equal(await scheduleModal.locator('.saved-schedule').count(), 7)
+  assert.equal(await scheduleModal.getByText('星期一 12:00-13:00', { exact: true }).count(), 0)
+  await scheduleModal.getByRole('button', { name: '删除 星期三 12:00-13:00' }).click()
+  await scheduleModal.getByRole('button', { name: '保存', exact: true }).click()
+  await scheduleModal.waitFor({ state: 'hidden' })
+  const remaining = await dailyOccurrences()
+  assert.deepEqual(remaining, allEight.filter(row => row.date !== addDays(nextWeek, 3)))
+
+  const monday = addDays(nextWeek, 1)
+  const extraMonday = remaining.find(row => row.date === monday && row.startTime === '11:00')
+  await page.goto(`${base}/weekly-schedule?date=${monday}`, { waitUntil: 'domcontentloaded' })
+  await page.locator(`[data-schedule-id="${extraMonday.id}"]`).click()
+  const hoursField = page.getByLabel('每次课时', { exact: true })
+  assert.equal(await hoursField.evaluate(input => getComputedStyle(input.closest('.n-input-number')).borderTopWidth), '0px')
+  const removedDate = addDays(nextWeek, 3)
+  assert.equal(await page.locator(`.day-lane[data-date="${removedDate}"] .course-bar`).filter({ hasText: daily.name }).count(), 0)
+  await page.goto(`${base}/attendance`, { waitUntil: 'domcontentloaded' })
+  await selectAttendanceDate(removedDate)
+  await page.locator('.select-course .search-select').click()
+  await page.locator('.n-base-select-option').filter({ hasText: '跨课时生效日调课' }).waitFor()
+  assert.equal(await page.locator('.n-base-select-option').filter({ hasText: daily.name }).count(), 0)
+  await selectAttendanceDate(monday)
+  await page.locator('.select-course .search-select').click()
+  await page.locator('.n-base-select-option').filter({ hasText: '11:00—12:00 · 每天排课班级' }).click()
+  await form.getByRole('button', { name: /确认点名/ }).click()
+  assert.equal(await hours.inputValue(), '1')
+  await confirm.getByRole('button', { name: '确认点名' }).click()
+  await page.locator('.history-item').filter({ hasText: daily.name }).getByText('扣除 1 课时/人').waitFor()
+  const [[dailyRecord]] = await pool.execute('SELECT additional_schedule_id, hours_deducted FROM attendance WHERE course_id = ?', [daily.id])
+  assert.deepEqual([dailyRecord.additional_schedule_id, Number(dailyRecord.hours_deducted)], [extraMonday.scheduleSlot, 1])
+
+  await page.goto(`${base}/courses`, { waitUntil: 'domcontentloaded' })
+  const legacyCard = page.locator('.course-card').filter({ hasText: '旧版新增时段班级' })
+  await legacyCard.getByRole('button', { name: '添加上课时间' }).click()
+  await scheduleModal.getByRole('button', { name: '删除 星期二 11:00-12:00' }).click()
+  await scheduleModal.getByRole('button', { name: '保存', exact: true }).click()
+  await scheduleModal.waitFor({ state: 'hidden' })
+  const legacyRows = await schedule.listOccurrences(legacyDate, legacyDate)
+  assert.ok(legacyRows.some(row => row.courseId === 'legacy-course' && row.scheduleSlot === 2))
+  const futureLegacy = await schedule.listOccurrences(nextWeek, addDays(nextWeek, 6))
+  assert.deepEqual(futureLegacy.filter(row => row.courseId === 'legacy-course').map(row => row.date), [monday])
+  const legacyHistory = await fetch(`${base}/edusystem/api/attendance?courseId=legacy-course&date=${legacyDate}`, { headers })
+  const [historic] = (await legacyHistory.json()).data
+  assert.deepEqual([historic.id, historic.scheduleSlot, historic.hoursDeducted], ['legacy-attendance', 2, 1])
+  assert.deepEqual((await pool.execute("SELECT used_hours FROM students WHERE id = 'legacy-student'"))[0].map(row => Number(row.used_hours)), [1])
+
+  const primaryWeek = addDays(nextWeek, 14)
+  const primaryDate = addDays(primaryWeek, 5)
+  const primaryTarget = addDays(primaryWeek, 13)
+  mock.timers.enable({ apis: ['Date'], now: new Date(`${primaryWeek}T08:00:00`) })
+  try {
+    const courses = await import('../src/services/courseService.js')
+    const attendance = await import('../src/services/attendanceService.js')
+    await pool.execute("INSERT INTO teachers (id, name, status) VALUES ('primary-teacher', '主课调课老师', 'active')")
+    await pool.execute("INSERT INTO students (id, name, total_hours, created_by, enrollment_stage) VALUES ('primary-student', '主课调课学生', 10, 'admin', 'enrolled')")
+    const primary = await courses.create({ name: '主课跨课时生效日', teacherId: 'primary-teacher', weekday: 5,
+      startTime: '13:00', hoursPerClass: 1, studentIds: ['primary-student'], effectiveStartDate: primaryWeek })
+    mock.timers.setTime(new Date(`${primaryDate}T14:30:00`).getTime())
+    const updated = await courses.update(primary.id, { hoursPerClass: 2 })
+    assert.equal(updated.timeChange.effectiveDate, addDays(primaryDate, 7))
+    mock.timers.setTime(new Date(`${primaryDate}T12:00:00`).getTime())
+    await schedule.reschedule(primary.id, { originalDate: primaryDate, targetDate: primaryTarget,
+      startTime: '17:00', endTime: '19:00', scope: 'once' })
+    const moved = (await schedule.listOccurrences(primaryTarget, primaryTarget)).find(row => row.courseId === primary.id)
+    assert.deepEqual([moved.startTime, moved.endTime, moved.hoursPerClass], ['17:00', '19:00', 2])
+    mock.timers.setTime(new Date(`${primaryTarget}T19:30:00`).getTime())
+    const record = await attendance.create({ courseId: primary.id, originalDate: primaryDate, date: primaryTarget,
+      studentIds: ['primary-student'] }, null, { username: 'attendance-e2e' })
+    assert.deepEqual([record.startTime, record.endTime, record.hoursDeducted], ['17:00', '19:00', 2])
+
+    const laterUpdate = await courses.update(primary.id, { hoursPerClass: 3 })
+    const historical = (await schedule.listOccurrences(primaryTarget, primaryTarget)).find(row => row.courseId === primary.id)
+    const nextPrimary = (await schedule.listOccurrences(laterUpdate.timeChange.effectiveDate, laterUpdate.timeChange.effectiveDate))
+      .find(row => row.courseId === primary.id)
+    assert.deepEqual([historical.endTime, historical.hoursPerClass, nextPrimary.endTime, nextPrimary.hoursPerClass],
+      ['19:00', 2, '16:00', 3])
+  } finally { mock.timers.reset() }
+
+  const simulatedWeek = addDays(nextWeek, 7)
+  mock.timers.enable({ apis: ['Date'], now: new Date(`${simulatedWeek}T13:00:00+08:00`) })
+  try {
+    const courses = await import('../src/services/courseService.js')
+    const recurring = await courses.create({ name: '恢复已上时段', teacherId: 'legacy-teacher', weekday: 1,
+      startTime: '15:00', hoursPerClass: 1, studentIds: ['legacy-student'], effectiveStartDate: simulatedWeek })
+    const additions = [{ weekday: 7, startTime: '14:00' }]
+    const initial = (await courses.updateAdditionalSchedules(recurring.id, { additions })).additionalSchedules[0]
+    mock.timers.setTime(new Date(`${simulatedWeek}T15:00:00+08:00`).getTime())
+    const followingWeek = addDays(simulatedWeek, 7)
+    const currentLogin = await post('auth/login', { username: 'isolated-attendance-admin', password })
+    assert.equal(currentLogin.status, 200)
+    const { accessToken } = await currentLogin.json()
+    const nextWeekPreview = await fetch(`${base}/edusystem/api/courses/${recurring.id}/additional-schedules/preview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ additions, removals: [initial.scheduleSlot] })
+    })
+    assert.equal(nextWeekPreview.status, 200)
+    const [resumedTime] = await nextWeekPreview.json()
+    assert.deepEqual(resumedTime, { endTime: '15:00', effectiveWeekStart: followingWeek })
+    const resumed = (await courses.updateAdditionalSchedules(recurring.id, {
+      additions: [{ ...additions[0], ...resumedTime }], removals: [initial.scheduleSlot]
+    })).additionalSchedules[0]
+    assert.equal(resumed.effectiveWeekStart, followingWeek)
+    assert.notEqual(resumed.scheduleSlot, initial.scheduleSlot)
+    const retained = await schedule.listOccurrences(simulatedWeek, followingWeek)
+    assert.deepEqual(retained.filter(row => row.courseId === recurring.id && row.scheduleSlot)
+      .map(row => [row.date, row.scheduleSlot]), [[simulatedWeek, initial.scheduleSlot], [followingWeek, resumed.scheduleSlot]])
+
+    const retroactive = [{ weekday: 7, startTime: '10:00' }]
+    const findRetroactive = result => result.additionalSchedules.find(slot => slot.startTime === '10:00')
+    const unused = findRetroactive(await courses.updateAdditionalSchedules(recurring.id, { additions: retroactive }))
+    const replacement = findRetroactive(await courses.updateAdditionalSchedules(recurring.id, {
+      additions: retroactive, removals: [unused.scheduleSlot]
+    }))
+    assert.notEqual(replacement.scheduleSlot, unused.scheduleSlot)
+    assert.equal(replacement.effectiveWeekStart, undefined)
+    const currentLesson = (await schedule.listOccurrences(simulatedWeek, simulatedWeek))
+      .filter(row => row.courseId === recurring.id && row.startTime === '10:00')
+    assert.deepEqual(currentLesson.map(row => row.scheduleSlot), [replacement.scheduleSlot])
+  } finally { mock.timers.reset() }
+
   assert.deepEqual(errors, [])
-  process.stdout.write('isolated browser API passed: attendance, reversal, independent moves and effective-hours previews and deductions\n')
+  process.stdout.write('isolated browser API passed: multiple weekly schedules, cancellation, legacy attendance, moves and deductions\n')
 } catch (error) {
   process.exitCode = 1
   throw error

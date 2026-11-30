@@ -93,7 +93,8 @@ export async function updateCourse(id, updates) {
   return api.put(`/courses/${id}`, updates)
 }
 
-export const addSecondarySchedule = (id, schedule) => api.post(`/courses/${id}/secondary-schedule`, schedule)
+export const updateAdditionalSchedules = (id, changes) => api.put(`/courses/${id}/additional-schedules`, changes)
+export const previewAdditionalSchedules = (id, changes) => api.post(`/courses/${id}/additional-schedules/preview`, changes)
 
 export async function deleteCourse(id) {
   return api.del(`/courses/${id}`)

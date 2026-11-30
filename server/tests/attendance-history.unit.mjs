@@ -46,7 +46,7 @@ test('attendance lookup identifies one actual occurrence while conservatively in
   t.mock.method(pool, 'execute', async (sql, params) => { query = { sql, params }; return [[]] })
   await getAll(null, { courseId: 'course-1', date: '2026-12-15', originalDate: '2026-12-08' })
   assert.match(query.sql, /original_date = \? OR original_date IS NULL/)
-  assert.match(query.sql, /schedule_slot = \?/)
+  assert.match(query.sql, /additional_schedule_id = \?/)
   assert.deepEqual(query.params, ['course-1', '2026-12-15', '2026-12-08', 1])
   await getAll(null, { courseId: 'course-1', date: '2026-12-15', originalDate: '2026-12-08', scheduleSlot: '2' })
   assert.deepEqual(query.params, ['course-1', '2026-12-15', '2026-12-08', 2])

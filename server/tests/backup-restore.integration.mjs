@@ -42,6 +42,10 @@ try {
   await pool.execute("INSERT INTO students (id, name, created_by, enrollment_stage) VALUES ('student-1', '正式学生', 'admin', 'enrolled'), ('student-2', '试听学生', 'admin', 'pending')")
   await pool.execute("INSERT INTO courses (id, name, teacher_id, weekday, start_time, end_time, student_ids, effective_start_date) VALUES ('course-1', '阅读课程', 'teacher-1', 1, '09:00', '10:00', '[\"student-1\"]', '2099-01-04')")
   await pool.execute("INSERT INTO course_schedule_versions (id, course_id, effective_week_start, weekday, start_time, end_time) VALUES ('schedule-1', 'course-1', '2099-01-11', 2, '10:00', '11:00')")
+  await pool.execute(`INSERT INTO course_additional_schedules (course_id, id, effective_week_start, weekday, start_time, end_time, created_at)
+    VALUES ('course-1', 2, '2099-01-04', 4, '13:00', '14:00', '2099-01-01 08:00:00')`)
+  await pool.execute(`INSERT INTO course_schedule_versions (id, course_id, additional_schedule_id, effective_week_start, weekday, start_time, end_time, created_at)
+    VALUES ('legacy-extra-version', 'course-1', 2, '2099-01-04', 4, '13:00', '14:00', '2099-01-01 08:00:00')`)
   await pool.execute("INSERT INTO course_roster_versions (id, course_id, effective_at, student_ids) VALUES ('roster-1', 'course-1', '2099-01-01 00:00:00', '[\"student-1\"]')")
   await pool.execute("INSERT INTO course_detail_versions (id, course_id, effective_at, name, classroom, hours_per_class) VALUES ('detail-1', 'course-1', '2099-01-01 00:00:00', '阅读课程', 'A1', 1)")
   await pool.execute("INSERT INTO course_occurrence_changes (id, course_id, original_date, target_date, start_time, end_time) VALUES ('change-1', 'course-1', '2099-01-05', '2099-01-06', '09:00', '10:00')")
@@ -53,10 +57,10 @@ try {
   await pool.execute(`INSERT INTO course_substitutions (id, course_id, original_date, teacher_id, original_teacher_id, reason, arranged_by, confirmed_conflicts)
     VALUES ('substitute-1', 'course-1', '2099-01-05', 'teacher-2', 'teacher-1', '临时有事;记录', 'backup-test', ?)`,
   [JSON.stringify([{ id: 'conflict-1', type: 'teacher_overlap', date: '2099-01-06', time: '09:00—10:00', student: '冲突课', teacher: '代课老师' }])])
-  await pool.execute("UPDATE attendance SET teaching_teacher_id = 'teacher-2' WHERE id = 'attendance-1'")
+  await pool.execute("UPDATE attendance SET teaching_teacher_id = 'teacher-2', additional_schedule_id = 2 WHERE id = 'attendance-1'")
 
   const snapshot = await backup.exportData()
-  assert.equal(snapshot.version, '6.0')
+  assert.equal(snapshot.version, '7.0')
   for (const table of backup.backupTables) assert.ok(snapshot.data.tables[table].length > 0, `${table} should be backed up`)
   const sql = await backup.exportSQL()
 
@@ -96,15 +100,29 @@ try {
   await assertRestored()
   const oldTables = { ...snapshot.data.tables }
   delete oldTables.course_substitutions
+  delete oldTables.course_additional_schedules
+  for (const [table, rows] of Object.entries(oldTables)) {
+    oldTables[table] = rows.map(({ additional_schedule_id, ...row }) => additional_schedule_id === undefined
+      ? row : { ...row, schedule_slot: additional_schedule_id })
+  }
+  const assertLegacyTimeRestored = async () => {
+    const restored = await backup.exportData()
+    assert.deepEqual(restored.data.tables.course_additional_schedules, snapshot.data.tables.course_additional_schedules)
+    assert.equal(restored.data.tables.attendance[0].additional_schedule_id, 2)
+  }
   await backup.importData({ version: '5.0', data: { tables: oldTables } })
   assert.equal((await pool.execute('SELECT COUNT(*) AS total FROM course_substitutions'))[0][0].total, 0)
-  const oldSQL = sql.replace('SQL 备份 v6', 'SQL 备份 v5').split('\n').filter(line => !/^(DELETE FROM|INSERT INTO) course_substitutions\b/.test(line)).join('\n')
+  await assertLegacyTimeRestored()
+  const oldSQL = sql.replace('SQL 备份 v7', 'SQL 备份 v5').split('\n')
+    .filter(line => !/^(DELETE FROM|INSERT INTO) (course_substitutions|course_additional_schedules)\b/.test(line))
+    .map(line => line.replaceAll('`additional_schedule_id`', '`schedule_slot`')).join('\n')
   await backup.importSQL(sql)
   await backup.importSQL(oldSQL)
   assert.equal((await pool.execute('SELECT COUNT(*) AS total FROM course_substitutions'))[0][0].total, 0)
+  await assertLegacyTimeRestored()
   await backup.importSQL(sql)
   await assertRestored()
-  process.stdout.write('isolated backup restore passed: v6 SQL/JSON all fields, v5 compatibility, rollback, all tables\n')
+  process.stdout.write('isolated backup restore passed: v7 SQL/JSON, legacy schedules and attendance, rollback, all tables\n')
 } finally {
   if (pool) await pool.end()
   if (migration) await migration.end()

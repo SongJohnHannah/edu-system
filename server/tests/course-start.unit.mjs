@@ -31,9 +31,9 @@ function storage(t, hour, minute = 0) {
         return [data.courses.filter(course => course.id === params[0])]
       }
       if (sql.startsWith('SELECT id FROM attendance')) return [data.attendance.filter(row =>
-        row.course_id === params[0] && row.date === params[1] && row.schedule_slot === params[2] && row.original_date === params[3])]
+        row.course_id === params[0] && row.date === params[1] && row.additional_schedule_id === params[2] && row.original_date === params[3])]
       if (sql.startsWith('INSERT INTO attendance')) {
-        const columns = ['id', 'course_id', 'date', 'original_date', 'schedule_slot', 'student_ids', 'gift_student_ids',
+        const columns = ['id', 'course_id', 'date', 'original_date', 'additional_schedule_id', 'student_ids', 'gift_student_ids',
           'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot',
           'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
         data.attendance.push({ ...Object.fromEntries(columns.map((key, index) => [key, params[index]])), created_at: new Date() })
@@ -42,7 +42,7 @@ function storage(t, hour, minute = 0) {
       if (sql.startsWith('SELECT * FROM attendance WHERE id')) return [data.attendance.filter(row => row.id === params[0])]
       if (sql.startsWith('UPDATE students SET used_hours')) { data.usedHours += params[0]; return [{ affectedRows: 1 }] }
       if (sql.startsWith('INSERT INTO hour_records')) { data.records.push(params); return [{ affectedRows: 1 }] }
-      if (/^SELECT .*\b(?:course_schedule_versions|course_occurrence_changes|course_handovers|course_roster_versions|course_detail_versions|course_substitutions|trial_bookings)\b/.test(sql) || sql.startsWith('SELECT effective_start_date FROM courses')) return [[]]
+      if (/^SELECT .*\b(?:course_additional_schedules|course_schedule_versions|course_occurrence_changes|course_handovers|course_roster_versions|course_detail_versions|course_substitutions|trial_bookings)\b/.test(sql) || sql.startsWith('SELECT effective_start_date FROM courses')) return [[]]
       throw new Error(`unexpected query: ${sql}`)
     }
   }

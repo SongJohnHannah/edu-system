@@ -142,7 +142,7 @@
               <p v-if="courseEditError" class="course-warning">{{ courseEditError }} <NButton size="small" @click="openItem(selectedItem, true)">重试</NButton></p>
               <label>课程名称 <OfficeInput v-model.trim="courseEdit.name" class="detail-input" type="text" maxlength="200" :disabled="loadingCourseEdit || !!courseEditError" /></label>
               <label>教室 <OfficeInput v-model.trim="courseEdit.classroom" class="detail-input" type="text" maxlength="100" :disabled="loadingCourseEdit || !!courseEditError" /></label>
-              <label>每次课时 <OfficeInput v-model.number="courseEdit.hoursPerClass" class="detail-input" type="number" min="0.5" max="999.5" step="0.5" :disabled="loadingCourseEdit || !!courseEditError" /></label>
+              <label>每次课时 <OfficeInput v-model.number="courseEdit.hoursPerClass" type="number" input-aria-label="每次课时" min="0.5" max="999.5" step="0.5" :disabled="loadingCourseEdit || !!courseEditError" /></label>
               <label>开始时间 <NSelect v-model:value="courseEdit.startTime" :options="timeOptions" :disabled="!!selectedItem.scheduleSlot || loadingCourseEdit || !!courseEditError" /></label>
               <label>结束时间（自动计算） <OfficeInput :model-value="editEndTime" class="detail-input" type="text" readonly disabled placeholder="根据开始时间和课时自动计算" /></label>
               <p class="hint">0.5 课时为 30 分钟，结束时间自动计算。<template v-if="!selectedItem.scheduleSlot">资料中的时间修改应用于后续每周课程。</template></p>
@@ -168,7 +168,7 @@
           <div class="detail-footer"><NButton @click="showSubstitution = true">{{ selectedItem.substitution ? '更换代课老师' : '安排代课' }}</NButton><NButton v-if="selectedItem.substitution" @click="showCancelSubstitution = true">取消代课</NButton><NButton @click="router.push({ path: '/trial-bookings', query: { date: selectedItem.date } })">安排试听</NButton><NButton type="primary" @click="editSelected">修改日期与时间</NButton></div>
           <div class="detail-section"><h3>已安排的调课</h3>
             <p v-if="!adjustments.once.length && !adjustments.future.length">暂无调课记录</p>
-            <div v-for="change in adjustments.once" :key="change.id" class="adjustment-row"><span>{{ change.linkedFutureId ? '永久跨周调课：' : '仅本次：' }}{{ change.original_date }} → {{ change.target_date }} {{ change.start_time }}{{ change.linkedFutureId ? '，此后每周按目标星期上课' : '' }}</span><NButton v-if="!isPast({ date: change.target_date, startTime: change.start_time }) && (!change.linkedFutureId || !isPast({ date: change.original_date, startTime: change.start_time }))" size="small" @click="pendingRemoval = { kind: 'once', id: change.id }">移除</NButton></div>
+            <div v-for="change in adjustments.once" :key="change.id" class="adjustment-row"><span>{{ change.linkedFutureId ? '永久跨周调课：' : '仅本次：' }}{{ change.original_date }} → {{ change.target_date }} {{ change.start_time }}{{ change.linkedFutureId ? '，此后每周按目标星期上课' : '' }}</span><NButton v-if="!isPast({ date: change.target_date, startTime: change.start_time }) && (!change.linkedFutureId || !isPast({ date: change.original_date, startTime: change.originalStartTime ?? change.start_time }))" size="small" @click="pendingRemoval = { kind: 'once', id: change.id }">移除</NButton></div>
             <div v-for="change in visibleFutureAdjustments" :key="change.id" class="adjustment-row"><span>从 {{ change.effective_week_start }} 起 · 周{{ ['日','一','二','三','四','五','六','日'][change.weekday] }} {{ change.start_time }}</span><NButton v-if="change.effective_week_start > today" size="small" @click="pendingRemoval = { kind: 'future', id: change.id }">移除</NButton></div>
           </div>
         </template>
@@ -333,13 +333,13 @@ let moveRequest = 0
 const savingMove = ref(false)
 const move = ref({ item: null, targetDate: '', startTime: '', scope: null })
 const moveEndTime = computed(() => {
-  const { item, startTime, targetDate } = move.value
-  return item ? movedEndTime(item, startTime, targetDate) : ''
+  const { item, startTime, targetDate, scope } = move.value
+  return item ? movedEndTime(item, startTime, targetDate, scope) : ''
 })
 const showDayMove = ref(false)
 let dayMoveRequest = 0
 const savingDayMove = ref(false)
-const dayMove = ref({ sourceDate: '', targetDate: '', scope: null })
+const dayMove = ref({ sourceDate: '', targetDate: '', scope: null, courses: [] })
 const drag = ref({ item: null, active: false, x: 0, y: 0, preview: '', target: null })
 let pointerOrigin = null
 let holdTimer = null
@@ -365,9 +365,9 @@ const createWeekOptions = computed(() => weekGroups.value.map((week, index) => (
 function displayedWeek(date) { return weekGroups.value.find(week => date >= week.start && date <= week.end) }
 const moveMinDate = computed(() => [today.value, weekGroups.value[0].start].sort().at(-1))
 const moveMaxDate = computed(() => weekGroups.value[1].end)
-const dayMoveCourses = computed(() => (itemsByDate.value[dayMove.value.sourceDate] || []).filter(canEdit))
+const dayMoveCourses = computed(() => dayMove.value.courses)
 const dayMovePreviews = computed(() => dayMoveCourses.value.map(item => ({ ...item,
-  endTime: movedEndTime(item, item.startTime, dayMove.value.targetDate) })))
+  endTime: movedEndTime(item, item.startTime, dayMove.value.targetDate, dayMove.value.scope) })))
 const hasPastDayCourse = computed(() => dayMoveCourses.value.some(isPast))
 const rulerTimes = Array.from({ length: 31 }, (_, i) => formatMinutes(START_MIN + i * 30))
 const timeOptions = rulerTimes.map(time => ({ label: time, value: time }))
@@ -390,11 +390,12 @@ function hasScheduleOverlap(item) {
   return allItems.value.some(other => other.id !== item.id && other.date === item.date && other.startTime < item.endTime && item.startTime < other.endTime)
 }
 function canDrag(item) { return canMoveItem(item) && !isPast(item) && (isBoardLayout.value || !hasScheduleOverlap(item)) }
-function movedEndTime(item, startTime, targetDate) {
+function movedEndTime(item, startTime, targetDate, scope = 'once') {
   if (!startTime || !targetDate) return ''
   if (item.type === 'course') {
     const startsAt = `${targetDate} ${startTime}:00`
-    const version = item.hoursTimeline?.filter(detail => detail.effectiveAt <= startsAt).at(-1)
+    const timeline = item.scheduleSlot || scope !== 'future' ? item.hoursTimeline : null
+    const version = timeline?.filter(detail => detail.effectiveAt <= startsAt).at(-1)
     const hours = version?.hoursPerClass ?? item.hoursPerClass ?? 1
     return courseEndTime(startTime, hours)
   }
@@ -753,7 +754,7 @@ async function saveMove() {
       await updateTrialBooking(m.item.id.slice('trial:'.length), { studentId: m.item.studentId, teacherId: m.item.teacherId,
         date: m.targetDate, startTime: m.startTime, endTime, note: m.item.note || '', courseId: null, occurrenceDate: null })
     } else await rescheduleCourse(m.item.courseId, { originalDate: m.item.originalDate, scheduleSlot: m.item.scheduleSlot, targetDate: m.targetDate,
-      startTime: m.startTime, endTime, scope: m.scope })
+      startTime: m.startTime, endTime, expectedEndTime: endTime, scope: m.scope })
     if (request === moveRequest) showMove.value = false
     const action = m.item.type === 'trial' ? '预约时间已保存' : '调课已保存'
     toast.success(action); await refreshWeekAfterWrite(action)
@@ -767,7 +768,7 @@ function openDayMove(sourceDate, targetDate = sourceDate) {
   if (!isBoardLayout.value && courses.some(hasScheduleOverlap)) return toast.error('本日有重叠课程，请先逐节选择处理')
   if (courses.some(isPast)) return toast.error('本日有课程已开始，不能整天调课')
   dayMoveRequest++
-  dayMove.value = { sourceDate, targetDate, scope: null }
+  dayMove.value = { sourceDate, targetDate, scope: null, courses }
   showDayMove.value = true
 }
 function clickDayMove(sourceDate) { if (!suppressClick) openDayMove(sourceDate) }
@@ -783,10 +784,10 @@ async function saveDayMove() {
       displayedWeek(targetDate)?.start !== addDays(displayedWeek(sourceDate)?.start, 7)) return toast.error('跨周永久调课只可从下一周开始')
   if (dayMovePreviews.value.some(item => !item.endTime)) return toast.error('调整后的课程结束时间不能晚于22:30')
   if (savingDayMove.value) return
-  const endTimes = Object.fromEntries(dayMovePreviews.value.filter(item => item.scheduleSlot).map(item => [item.id, item.endTime]))
+  const confirmed = dayMovePreviews.value.map(({ id, teacherId, startTime, endTime }) => ({ id, teacherId, startTime, endTime }))
   savingDayMove.value = true
   try {
-    const result = await rescheduleCourseDay({ sourceDate, targetDate, scope, ...(Object.keys(endTimes).length && { endTimes }) })
+    const result = await rescheduleCourseDay({ sourceDate, targetDate, scope, occurrences: confirmed })
     if (request === dayMoveRequest) showDayMove.value = false
     toast.success(`已整体调整 ${result.count} 节课程`)
     await refreshWeekAfterWrite('整天调课已保存')

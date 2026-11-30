@@ -131,7 +131,8 @@ try {
       assert.equal(courses[0].date, '2026-09-28', 'conflict must leave the course unchanged')
       await modal.getByRole('button', { name: '确认调课', exact: true }).click()
       await expect(modal).toHaveCount(0)
-      assert.deepEqual(writes[1].body, { originalDate: '2026-09-28', targetDate: '2026-09-29', startTime: '10:30', endTime: '11:30', scope: 'once' })
+      assert.deepEqual(writes[1].body, { originalDate: '2026-09-28', targetDate: '2026-09-29', startTime: '10:30', endTime: '11:30',
+        expectedEndTime: '11:30', scope: 'once' })
       await expect(page.locator('.day-lane[data-date="2026-09-29"]')).toContainText('阅读表达进阶课程')
 
       await dragCard('独立试听', '2026-09-29')

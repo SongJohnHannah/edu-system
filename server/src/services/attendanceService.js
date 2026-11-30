@@ -2,7 +2,7 @@ import pool from '../config/database.js'
 import { generateId } from '../utils/helpers.js'
 import { formatDate, formatDateTime } from '../utils/dateFormat.js'
 import { listOccurrences, acquireScheduleLock, closeScheduleConnection } from './scheduleService.js'
-import { PRIMARY_SLOT, SECONDARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
 import { readScheduleSlot } from '../utils/scheduleSlot.js'
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
@@ -27,7 +27,7 @@ function formatAttendance(row) {
   return {
     ...row, date: formatDate(row.date), courseId: row.course_id,
     originalDate: row.original_date ? formatDate(row.original_date) : null,
-    ...(row.schedule_slot === SECONDARY_SLOT && { scheduleSlot: SECONDARY_SLOT }),
+    ...(row.additional_schedule_id > PRIMARY_SLOT && { scheduleSlot: row.additional_schedule_id }),
     startTime: row.start_time_snapshot || null, endTime: row.end_time_snapshot || null,
     studentIds: idsOf(row.student_ids), giftStudentIds: idsOf(row.gift_student_ids), hoursDeducted: Number(row.hours_deducted),
     originalStudentIds: idsOf(row.original_student_ids || row.student_ids),
@@ -69,7 +69,7 @@ export async function getAll(teacherScope, { limit = 50, offset = 0, includeVoid
     params.push(originalDate)
   }
   if (originalDate || scheduleSlot !== undefined) {
-    clauses.push('schedule_slot = ?')
+    clauses.push('additional_schedule_id = ?')
     params.push(readScheduleSlot(scheduleSlot))
   }
   const [rows] = await pool.execute(
@@ -84,6 +84,7 @@ export async function create(data, teacherScope, user) {
   const giftStudentIds = normalizeGiftStudentIds(data.giftStudentIds, data.studentIds)
   const giftSet = new Set(giftStudentIds)
   const requestedHours = data.hoursDeducted === undefined ? undefined : validateHours(data.hoursDeducted)
+  const expectedHoursPerClass = data.expectedHoursPerClass === undefined ? undefined : validateHours(data.expectedHoursPerClass)
   const requestedSlot = data.scheduleSlot === undefined ? null : readScheduleSlot(data.scheduleSlot)
   const conn = await pool.getConnection()
   let locked = false
@@ -102,16 +103,19 @@ export async function create(data, teacherScope, user) {
     const scheduleSlot = occurrence.scheduleSlot ?? PRIMARY_SLOT
     const hours = requestedHours ?? validateHours(occurrence.hoursPerClass)
     if (teacherScope && occurrence.teacherId !== teacherScope) fail('只能点名自己的课程', 403)
+    if (expectedHoursPerClass !== undefined && expectedHoursPerClass !== occurrence.hoursPerClass) {
+      fail('课程默认课时已更新，请核对后重新确认', 409)
+    }
     if (data.studentIds.some(id => !occurrence.studentIds.includes(id))) fail('点名名单只能包含正式课程学生')
     const [studentRows] = await conn.execute(`SELECT id, name FROM students WHERE id IN (${data.studentIds.map(() => '?').join(',')})`, data.studentIds)
     const studentNames = Object.fromEntries(studentRows.map(row => [row.id, row.name]))
-    const [duplicates] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND date = ? AND schedule_slot = ?
+    const [duplicates] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND date = ? AND additional_schedule_id = ?
       AND (original_date = ? OR original_date IS NULL) AND voided_at IS NULL LIMIT 1 FOR UPDATE`,
     [data.courseId, data.date, scheduleSlot, occurrence.originalDate])
     if (duplicates.length) fail('该课次已经点名', 409)
     const id = generateId()
     await conn.execute(
-      `INSERT INTO attendance (id, course_id, date, original_date, schedule_slot, student_ids, gift_student_ids,
+      `INSERT INTO attendance (id, course_id, date, original_date, additional_schedule_id, student_ids, gift_student_ids,
        hours_deducted, recorded_by, is_test, course_name_snapshot, teacher_name_snapshot, student_names_snapshot,
        original_student_ids, start_time_snapshot, end_time_snapshot, teaching_teacher_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

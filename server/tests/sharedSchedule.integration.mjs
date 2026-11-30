@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import mysql from 'mysql2/promise'
 import { mock } from 'node:test'
+import { verifyCrossWeekAdditionalSchedule } from './helpers/crossWeekScheduleCases.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 dotenv.config({ path: path.join(root, '.env') })
@@ -263,6 +264,9 @@ try {
   await trial.cancel(laterTrial.id, 't2')
   await schedule.removeAdjustment(permanent.id, 'once', relinked.once[0].id, 't2')
   assert.deepEqual((await schedule.getAdjustments(permanent.id)).future, [])
+
+  await verifyCrossWeekAdditionalSchedule({ course, schedule, attendance, pool, permanent, sourceSaturday, nextTuesday })
+
   await course.remove(temporary.id)
   await course.remove(permanent.id)
 
@@ -498,7 +502,7 @@ try {
   const additionalTime = { weekday: 7, startTime: '08:00' }
   await assert.rejects(() => course.addSecondarySchedule(dual.id, additionalTime, 't1'), error => error.status === 403)
   const result = await course.addSecondarySchedule(dual.id, additionalTime, 'slots-teacher')
-  assert.deepEqual(result.secondarySchedule, { weekday: 7, startTime: '08:00', endTime: '09:30' })
+  assert.deepEqual(result.additionalSchedules, [{ scheduleSlot: 2, weekday: 7, startTime: '08:00', endTime: '09:30' }])
   const projected = (await schedule.listOccurrences(schedule.addDays(currentSunday, -7), schedule.addDays(secondSunday, 6)))
     .filter(row => row.courseId === dual.id)
   assert.deepEqual(projected.map(row => [row.date, row.startTime, row.scheduleSlot ?? 1]), [
@@ -522,7 +526,7 @@ try {
   assert.equal((await schedule.listOccurrences(secondSunday, secondSunday)).find(row => row.courseId === dual.id).startTime, '08:00')
   const updatedDual = await course.update(dual.id, { hoursPerClass: 2 }, 'slots-teacher')
   assert.equal(updatedDual.timeChange.effectiveDate, secondSaturday)
-  assert.equal(updatedDual.secondarySchedule.endTime, '09:30', 'the current slot still displays its effective hours')
+  assert.equal(updatedDual.additionalSchedules[0].endTime, '09:30', 'the current slot still displays its effective hours')
   const nextWeekRows = (await schedule.listOccurrences(schedule.addDays(secondSunday, 7), schedule.addDays(secondSunday, 13)))
     .filter(row => row.courseId === dual.id)
   assert.deepEqual(nextWeekRows.map(row => [row.startTime, row.endTime, row.hoursPerClass]), [

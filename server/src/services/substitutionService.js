@@ -15,7 +15,7 @@ async function currentOccurrence(conn, courseId, originalDate, scheduleSlot, tea
   if (!course || course.archived_at) fail('课程不存在或已归档', 404)
   if (teacherScope && course.teacher_id !== teacherScope) fail('只有课程原老师或管理员可以安排代课', 403)
   const [moves] = await conn.execute(
-    'SELECT target_date FROM course_occurrence_changes WHERE course_id = ? AND original_date = ? AND schedule_slot = ?',
+    'SELECT target_date FROM course_occurrence_changes WHERE course_id = ? AND original_date = ? AND additional_schedule_id = ?',
     [courseId, originalDate, scheduleSlot]
   )
   const date = moves.length ? iso(moves[0].target_date) : originalDate
@@ -23,7 +23,7 @@ async function currentOccurrence(conn, courseId, originalDate, scheduleSlot, tea
   const occurrence = rows.find(row => row.id === occurrenceKey(courseId, originalDate, scheduleSlot))
   if (!occurrence) fail('所选课次不存在')
   if (new Date(`${date}T${occurrence.startTime}:00`) <= new Date()) fail('已开始的课次不能安排或取消代课')
-  const [attendance] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND schedule_slot = ?
+  const [attendance] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND additional_schedule_id = ?
     AND (original_date = ? OR (original_date IS NULL AND date = ?)) AND voided_at IS NULL LIMIT 1`,
   [courseId, scheduleSlot, originalDate, date])
   if (attendance.length) fail('已点名的课次不能更改代课', 409)
@@ -32,7 +32,7 @@ async function currentOccurrence(conn, courseId, originalDate, scheduleSlot, tea
 
 async function ensureNoLinkedTrials(conn, occurrence) {
   const [trials] = await conn.execute(`SELECT id, student_name_snapshot FROM trial_bookings
-    WHERE course_id = ? AND occurrence_date = ? AND schedule_slot = ? AND status = 'active'`,
+    WHERE course_id = ? AND occurrence_date = ? AND additional_schedule_id = ? AND status = 'active'`,
   [occurrence.courseId, occurrence.originalDate, occurrence.scheduleSlot ?? PRIMARY_SLOT])
   if (trials.length) fail(`请先取消或重新安排本课次的试听预约：${trials.map(row => row.student_name_snapshot).join('、')}`, 409)
 }
@@ -52,7 +52,7 @@ async function teacherConflicts(conn, occurrence, rows, teacherId) {
 
 async function cancelActive(conn, occurrence, operator) {
   await conn.execute(`UPDATE course_substitutions SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = ?
-    WHERE course_id = ? AND original_date = ? AND schedule_slot = ? AND status = 'active'`,
+    WHERE course_id = ? AND original_date = ? AND additional_schedule_id = ? AND status = 'active'`,
   [operator, occurrence.courseId, occurrence.originalDate, occurrence.scheduleSlot ?? PRIMARY_SLOT])
 }
 
@@ -76,7 +76,7 @@ export async function arrange(courseId, data, teacherScope, user) {
     const operator = user.username
     await cancelActive(conn, occurrence, operator)
     await conn.execute(`INSERT INTO course_substitutions
-      (id, course_id, original_date, schedule_slot, teacher_id, original_teacher_id, reason, arranged_by, confirmed_conflicts)
+      (id, course_id, original_date, additional_schedule_id, teacher_id, original_teacher_id, reason, arranged_by, confirmed_conflicts)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [generateId(), courseId, occurrence.originalDate, scheduleSlot, data.teacherId,
       occurrence.originalTeacherId, reason, operator, JSON.stringify(conflicts)])
     const result = (await listOccurrences(occurrence.date, occurrence.date, conn)).find(row => row.id === occurrence.id)

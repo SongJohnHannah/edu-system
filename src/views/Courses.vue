@@ -37,7 +37,7 @@
           <h3 class="course-name">{{ course.name }}</h3>
           <div class="course-times">
             <span class="course-time">{{ getWeekdayText(course.weekday) }} {{ course.startTime || '' }}-{{ course.endTime || '' }}</span>
-            <span v-if="course.secondarySchedule" class="course-time">{{ getWeekdayText(course.secondarySchedule.weekday) }} {{ course.secondarySchedule.startTime }}-{{ course.secondarySchedule.endTime }}</span>
+            <span v-for="schedule in course.additionalSchedules" :key="schedule.scheduleSlot" class="course-time">{{ scheduleLabel(schedule) }}</span>
             <span v-if="course.upcomingSchedule" class="schedule-hint">{{ course.upcomingSchedule.effectiveWeekStart }} 起 {{ course.upcomingSchedule.startTime }}—{{ course.upcomingSchedule.endTime }}</span>
           </div>
         </div>
@@ -63,8 +63,8 @@
         </div>
         <div class="course-actions">
           <OfficeButton v-if="canEdit(course)" class="btn btn-text" @click="editCourse(course)">编辑</OfficeButton>
-          <OfficeButton v-if="canEdit(course) && !course.secondarySchedule" class="btn btn-text"
-            :disabled="submitting" @click="secondaryDraft = { course, weekday: '', startTime: '' }">添加上课时间</OfficeButton>
+          <OfficeButton v-if="canEdit(course)" class="btn btn-text"
+            :disabled="submitting" @click="openScheduleList(course)">添加上课时间</OfficeButton>
           <OfficeButton v-if="canEdit(course)" class="btn btn-text" style="color: var(--color-danger)" @click="removeCourse(course.id)">归档</OfficeButton>
           <span v-else class="read-only">只读</span>
         </div>
@@ -149,29 +149,42 @@
       </div>
     </OfficeModal>
 
-    <OfficeModal :show="!!secondaryDraft" @update:show="value => { if (!value) secondaryDraft = null }">
-      <div v-if="secondaryDraft" class="modal modal-sm">
+    <OfficeModal :show="!!scheduleDraft" @update:show="value => { if (!value && !submitting) scheduleDraft = null }">
+      <div v-if="scheduleDraft" class="modal schedule-modal">
         <h2 class="modal-title">添加上课时间</h2>
-        <p class="schedule-hint">{{ secondaryDraft.course.name }} · 保存后从本周起，每周按此时间上课。</p>
-        <form @submit.prevent="saveSecondarySchedule">
-          <div class="form-group">
-            <label>上课星期</label>
-            <SearchSelect v-model="secondaryDraft.weekday" :options="weekdayOptions" placeholder="选择星期" :searchable="false" />
-          </div>
-          <div class="time-row">
-            <div class="form-group">
-              <label>开始时间</label>
-              <SearchSelect v-model="secondaryDraft.startTime" :options="timeOptions" placeholder="选择开始时间" :searchable="false" />
+        <p class="schedule-hint">{{ scheduleDraft.course.name }}</p>
+        <form @submit.prevent="saveAdditionalSchedules">
+          <div class="schedule-list">
+            <div v-for="schedule in visibleSchedules" :key="schedule.scheduleSlot" class="saved-schedule">
+              <span>{{ scheduleLabel(schedule) }}<small v-if="schedule.effectiveWeekStart"> · {{ schedule.effectiveWeekStart }} 起</small></span>
+              <OfficeButton type="button" class="btn btn-text remove-schedule" :aria-label="`删除 ${scheduleLabel(schedule)}`"
+                :disabled="submitting" @click="scheduleDraft.removals.push(schedule.scheduleSlot)">删除</OfficeButton>
             </div>
-            <div class="form-group">
-              <label>结束时间（自动计算）</label>
-              <OfficeInput class="input" :model-value="secondaryEndTime" readonly disabled input-aria-label="结束时间（自动计算）" />
+            <div v-for="row in scheduleDraft.additions" :key="row.id" class="schedule-entry">
+              <div class="form-group">
+                <label>上课星期</label>
+                <SearchSelect v-model="row.weekday" :options="weekdayOptions" placeholder="选择星期" :searchable="false" :disabled="submitting" />
+              </div>
+              <div class="time-row">
+                <div class="form-group">
+                  <label>开始时间</label>
+                  <SearchSelect v-model="row.startTime" :options="timeOptions" placeholder="选择开始时间" :searchable="false" :disabled="submitting" />
+                </div>
+                <div class="form-group">
+                  <label>结束时间（自动计算）</label>
+                  <OfficeInput class="input" :model-value="scheduleEndTime(row)" readonly disabled input-aria-label="结束时间（自动计算）" />
+                </div>
+              </div>
+              <p v-if="schedulePreview?.[row.id] && !scheduleEndTime(row)" class="schedule-hint" role="status">请选择能在 22:30 前结束的开始时间。</p>
+              <OfficeButton type="button" class="btn btn-text remove-schedule" :disabled="submitting" @click="deleteScheduleRow(row.id)">删除这行</OfficeButton>
             </div>
           </div>
-          <p v-if="secondaryDraft.startTime && !secondaryEndTime" class="schedule-hint" role="status">请选择能在 22:30 前结束的开始时间。</p>
+          <p v-if="schedulePreviewError" class="schedule-hint" role="alert">{{ schedulePreviewError }} <OfficeButton type="button" class="btn btn-text" @click="schedulePreviewRetry++">重试</OfficeButton></p>
+          <OfficeButton type="button" class="btn btn-text" :disabled="submitting" @click="appendScheduleRow">添加一行</OfficeButton>
+          <p class="schedule-hint">删除后，已开始的课次和点名记录仍可查看。</p>
           <div class="modal-actions">
-            <OfficeButton type="button" class="btn btn-secondary" @click="secondaryDraft = null">取消</OfficeButton>
-            <OfficeButton type="submit" class="btn btn-primary" :disabled="submitting || !secondaryDraft.weekday || !secondaryEndTime">
+            <OfficeButton type="button" class="btn btn-secondary" :disabled="submitting" @click="scheduleDraft = null">取消</OfficeButton>
+            <OfficeButton type="submit" class="btn btn-primary" :disabled="submitting || !canSaveScheduleList">
               {{ submitting ? '保存中...' : '保存' }}
             </OfficeButton>
           </div>
@@ -194,8 +207,8 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { getCourses, addCourse, updateCourse, addSecondarySchedule, deleteCourse, getTeachers, getStudents } from '../utils/storage'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { getCourses, addCourse, updateCourse, updateAdditionalSchedules, previewAdditionalSchedules, deleteCourse, getTeachers, getStudents } from '../utils/storage'
 import { useToast } from '../composables/useToast'
 import SearchSelect from '../components/SearchSelect.vue'
 import { useAuthStore } from '../stores/auth.js'
@@ -221,10 +234,45 @@ const loading = ref(true)
 const loadError = ref(false)
 const showModal = ref(false)
 const editingCourse = ref(null)
-const secondaryDraft = ref(null)
-const secondaryEndTime = computed(() => secondaryDraft.value
-  ? courseEndTime(secondaryDraft.value.startTime, secondaryDraft.value.course.hoursPerClass)
-  : '')
+const scheduleDraft = ref(null)
+const schedulePreview = ref(null)
+const schedulePreviewError = ref('')
+const schedulePreviewRetry = ref(0)
+let nextScheduleRowId = 0
+const visibleSchedules = computed(() => (scheduleDraft.value?.course.additionalSchedules || [])
+  .filter(schedule => !scheduleDraft.value.removals.includes(schedule.scheduleSlot)))
+const canSaveScheduleList = computed(() => {
+  const draft = scheduleDraft.value
+  return !!draft && (draft.removals.length > 0 || draft.additions.length > 0) &&
+    draft.additions.every(row => row.weekday && scheduleEndTime(row))
+})
+const schedulePreviewInput = computed(() => {
+  const draft = scheduleDraft.value
+  if (!draft) return null
+  const rows = draft.additions.filter(row => row.weekday && row.startTime)
+    .map(({ id, weekday, startTime }) => ({ id, weekday, startTime }))
+  return rows.length ? { courseId: draft.course.id, rows, removals: [...draft.removals] } : null
+})
+watch([schedulePreviewInput, schedulePreviewRetry], ([draft], _, onCleanup) => {
+  schedulePreview.value = null
+  schedulePreviewError.value = ''
+  if (!draft) return
+  let stale = false
+  const timer = setTimeout(async () => {
+    try {
+      const results = await previewAdditionalSchedules(draft.courseId, {
+        additions: draft.rows.map(({ weekday, startTime }) => ({ weekday, startTime })), removals: draft.removals
+      })
+      if (!stale) schedulePreview.value = Object.fromEntries(draft.rows.map((row, index) => [row.id, results[index]]))
+    } catch (error) {
+      if (!stale) schedulePreviewError.value = error.message || '上课时间预览失败，请重试'
+    }
+  }, 120)
+  onCleanup(() => {
+    clearTimeout(timer)
+    stale = true
+  })
+})
 const excludedStudents = ref([])
 let modalVersion = 0
 const hoursRawInput = ref(null)
@@ -253,9 +301,11 @@ const form = ref({
 const formEndTime = computed(() => courseEndTime(form.value.startTime, hoursRawInput.value ?? form.value.hoursPerClass))
 
 let loadRequest = 0
+let courseWriteVersion = 0
 let loadErrorToast = null
 async function loadData() {
   const request = ++loadRequest
+  const writeVersion = courseWriteVersion
   loading.value = true
   loadError.value = false
   try {
@@ -263,7 +313,7 @@ async function loadData() {
       getCourses(), getTeachers(), getStudents()
     ])
     if (request !== loadRequest) return
-    courses.value = c || []
+    if (writeVersion === courseWriteVersion) courses.value = c || []
     teachers.value = t || []
     students.value = s || []
     toast.clearError(loadErrorToast)
@@ -376,6 +426,7 @@ const submitting = ref(false)
 
 function upsertCourse(course) {
   if (!course?.id) return
+  courseWriteVersion++
   courses.value = courses.value.some(item => item.id === course.id)
     ? courses.value.map(item => item.id === course.id ? course : item)
     : [course, ...courses.value]
@@ -428,15 +479,42 @@ async function saveCourse() {
   }
 }
 
-async function saveSecondarySchedule() {
-  const draft = secondaryDraft.value
-  if (submitting.value || !draft?.weekday || !secondaryEndTime.value) return
+function scheduleLabel(schedule) {
+  return `${getWeekdayText(schedule.weekday)} ${schedule.startTime}-${schedule.endTime}`
+}
+
+function openScheduleList(course) {
+  scheduleDraft.value = { course, additions: [], removals: [] }
+  if (!course.additionalSchedules?.length) appendScheduleRow()
+}
+
+function appendScheduleRow() {
+  scheduleDraft.value.additions.push({ id: ++nextScheduleRowId, weekday: '', startTime: '' })
+}
+
+function deleteScheduleRow(id) {
+  scheduleDraft.value.additions = scheduleDraft.value.additions.filter(row => row.id !== id)
+}
+
+function scheduleEndTime(row) {
+  return schedulePreview.value?.[row.id]?.endTime ?? ''
+}
+
+async function saveAdditionalSchedules() {
+  const draft = scheduleDraft.value
+  if (submitting.value || !canSaveScheduleList.value) return
   submitting.value = true
   try {
-    upsertCourse(await addSecondarySchedule(draft.course.id, { weekday: draft.weekday, startTime: draft.startTime }))
-    if (secondaryDraft.value === draft) secondaryDraft.value = null
-    toast.success('已添加上课时间，从本周起每周生效')
-  } catch (error) { toast.error(error.message || '添加上课时间失败') }
+    upsertCourse(await updateAdditionalSchedules(draft.course.id, {
+      additions: draft.additions.map(({ id, weekday, startTime }) => ({ weekday, startTime, ...schedulePreview.value?.[id] })),
+      removals: [...draft.removals]
+    }))
+    if (scheduleDraft.value === draft) scheduleDraft.value = null
+    toast.success('上课时间已保存')
+  } catch (error) {
+    if (error.status === 409) schedulePreviewRetry.value++
+    toast.error(error.message || '保存上课时间失败')
+  }
   finally { submitting.value = false }
 }
 
@@ -454,6 +532,7 @@ async function confirmDeleteCourse() {
   try {
     const archivedId = deleteTargetId.value
     await deleteCourse(archivedId)
+    courseWriteVersion++
     courses.value = courses.value.filter(course => course.id !== archivedId)
     showConfirmModal.value = false
   } catch (err) {
@@ -582,6 +661,12 @@ function closeModal() {
   flex-direction: column;
   gap: 4px;
 }
+
+.schedule-list { display: grid; gap: 10px; margin-bottom: 8px; }
+.saved-schedule, .schedule-entry { border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 12px; }
+.saved-schedule { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.schedule-entry .form-group { margin-bottom: 10px; }
+.remove-schedule { color: var(--color-danger); }
 
 .course-details {
   padding: 12px 0;

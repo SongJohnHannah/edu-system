@@ -227,8 +227,52 @@ try {
   assert.equal(batchVersions.total, 2)
   await page.locator(`.combined-grid .day-lane[data-date="${batchTuesday}"] .course-bar`).filter({ hasText: '整天甲' }).waitFor({ state: 'visible' })
   assert.equal(await page.locator(`.combined-grid .day-lane[data-date="${batchSaturday}"] .course-bar`).filter({ hasText: '整天甲' }).count(), 0)
+
+  const filteredSource = addDays(thirdSunday, 10)
+  const filteredTarget = addDays(filteredSource, 1)
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${login.accessToken}` }
+  const filteredIds = []
+  for (const [name, teacherId, studentId, startTime] of [
+    ['筛选可见课', 'teacher-1', 'student-1', '10:00'], ['筛选隐藏课', 'teacher-2', 'student-2', '12:00']
+  ]) {
+    const response = await fetch(`${base}/edusystem/api/courses`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ name, teacherId, studentIds: [studentId], weekday: 3, startTime,
+        hoursPerClass: 1, effectiveStartDate: filteredSource })
+    })
+    assert.equal(response.status, 201)
+    filteredIds.push((await response.json()).id)
+  }
+  const dayRows = (await schedule.listOccurrences(filteredSource, filteredSource)).filter(row => filteredIds.includes(row.courseId))
+  const [first, second] = dayRows.map(({ id, teacherId, startTime, endTime }) => ({ id, teacherId, startTime, endTime }))
+  const postDayMove = body => fetch(`${base}/edusystem/api/courses/reschedule-day`, {
+    method: 'POST', headers, body: JSON.stringify({ sourceDate: filteredSource, targetDate: filteredTarget, scope: 'once', ...body })
+  })
+  assert.equal((await postDayMove({})).status, 400)
+  assert.equal((await postDayMove({ occurrences: [] })).status, 400)
+  const staleStart = await postDayMove({ occurrences: [first, { ...second, startTime: '12:30' }] })
+  assert.equal(staleStart.status, 409)
+  assert.match((await staleStart.json()).error, /课次已变更/)
+  const staleEnd = await postDayMove({ occurrences: [first, { ...second, endTime: '13:30' }] })
+  assert.equal(staleEnd.status, 409)
+  assert.match((await staleEnd.json()).error, /课时设置已更新/)
+  assert.deepEqual((await schedule.listOccurrences(filteredTarget, filteredTarget)).filter(row => filteredIds.includes(row.courseId)), [])
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '下两周' }).click()
+  await page.locator('.teacher-legend').getByRole('button', { name: '林老师' }).click()
+  await page.getByRole('button', { name: `拖动或点击整体调整 ${filteredSource} 的课程` }).click()
+  await dayMove.waitFor({ state: 'visible' })
+  assert.equal(await dayMove.getByText('1 节正式课程').count(), 1)
+  assert.equal(await dayMove.getByText('筛选隐藏课', { exact: false }).count(), 0)
+  await dayMove.locator('.office-date-picker input').fill(filteredTarget)
+  await dayMove.locator('.office-date-picker input').press('Enter')
+  await dayMove.getByText('仅这一次，后续仍按原星期上课').click()
+  await dayMove.getByRole('button', { name: '确认整体调课' }).click()
+  await dayMove.waitFor({ state: 'hidden' })
+  const filteredResult = (await schedule.listOccurrences(filteredSource, filteredTarget)).filter(row => filteredIds.includes(row.courseId))
+  assert.deepEqual(filteredResult.map(row => [row.courseId, row.date]), [[filteredIds[1], filteredSource], [filteredIds[0], filteredTarget]])
   assert.deepEqual(errors, [])
-  process.stdout.write('isolated weekly and course browser API passed: second-week create, once move, edit, archive, permanent whole-day move\n')
+  process.stdout.write('isolated weekly and course browser API passed: second-week create, once move, edit, archive, permanent and teacher-filtered whole-day moves\n')
 } catch (error) {
   process.exitCode = 1
   throw error

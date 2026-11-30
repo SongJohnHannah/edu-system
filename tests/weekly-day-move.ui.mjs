@@ -7,7 +7,8 @@ const nextSaturday = '2026-10-10'
 const browser = await chromium.launch({ headless: true })
 try {
   for (const width of [1440, 1024, 390, 320]) {
-    for (const scope of ['once', 'future']) {
+    for (const scope of ['future', 'once']) {
+      const filtered = width === 1440 && scope === 'future'
       const context = await browser.newContext({ viewport: { width, height: 900 }, timezoneId: 'Asia/Shanghai' })
       await context.addInitScript(() => {
         localStorage.setItem('access_token', 'weekly-day-test-only')
@@ -24,6 +25,7 @@ try {
         makeCourse('a', nextSaturday, 't1', '09:00', '10:00'),
         makeCourse('b', nextSaturday, 't2', '11:00', '12:00')
       ]
+      const confirmedCourses = rows.filter(row => row.date === sourceDate && (!filtered || row.teacherId === 't1'))
       const posts = []
       await context.route('**/edusystem/api/**', async route => {
         const request = route.request()
@@ -33,11 +35,14 @@ try {
         if (pathname.endsWith('/students')) payload = [{ id: 's1', name: '学生甲', status: 'active', enrollmentStage: 'enrolled' }, { id: 's2', name: '学生乙', status: 'active', enrollmentStage: 'enrolled' }]
         if (pathname.endsWith('/courses/occurrences')) payload = rows
         if (pathname.endsWith('/courses/reschedule-day') && request.method() === 'POST') {
-          posts.push(request.postDataJSON())
+          const post = request.postDataJSON()
+          posts.push(post)
           if (posts.length === 1 && scope === 'once') return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: '课程b：与已有课程冲突' }) })
-          rows = rows.filter(row => row.date !== sourceDate && (scope !== 'future' || row.date !== nextSaturday))
-          rows.push(makeCourse('a', targetDate, 't1', '09:00', '10:00'), makeCourse('b', targetDate, 't2', '11:00', '12:00'))
-          payload = { count: 2 }
+          const selected = rows.filter(row => row.date === sourceDate && post.occurrences?.some(item => item.id === row.id))
+          rows = rows.filter(row => (row.date !== sourceDate && (scope !== 'future' || row.date !== nextSaturday)) ||
+            !selected.some(item => item.courseId === row.courseId))
+          rows.push(...selected.map(row => makeCourse(row.courseId, targetDate, row.teacherId, row.startTime, row.endTime)))
+          payload = { count: selected.length }
         }
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
       })
@@ -46,6 +51,7 @@ try {
       page.on('pageerror', error => errors.push(error.message))
       await page.clock.install({ time: new Date('2026-09-28T08:00:00+08:00') })
       await page.goto('http://127.0.0.1:4174/weekly-schedule')
+      if (filtered) await page.locator('.teacher-legend').getByRole('button', { name: '林老师' }).click()
       if (width >= 600 && scope === 'once') {
         const handle = page.getByRole('button', { name: `拖动或点击整体调整 ${sourceDate} 的课程` })
         await handle.waitFor({ state: 'visible' })
@@ -74,7 +80,7 @@ try {
       await modal.waitFor({ state: 'visible', timeout: 5000 }).catch(async () => {
         throw new Error(`${width}px ${scope}: 整天调课弹窗未打开；当前弹窗：${JSON.stringify(await page.locator('.move-modal').allTextContents())}`)
       })
-      if (!await modal.getByText('2 节正式课程').isVisible()) throw new Error(`${width}px ${scope}: 批量预览数量错误`)
+      if (!await modal.getByText(`${confirmedCourses.length} 节正式课程`).isVisible()) throw new Error(`${width}px ${scope}: 批量预览数量错误`)
       await modal.locator('.office-date-picker input').fill(targetDate)
       await modal.locator('.office-date-picker input').press('Enter')
       const confirm = modal.getByRole('button', { name: '确认整体调课' })
@@ -93,11 +99,18 @@ try {
       }
       await modal.waitFor({ state: 'hidden' })
       if (posts.length !== (scope === 'once' ? 2 : 1) || posts.at(-1).scope !== scope || posts.at(-1).sourceDate !== sourceDate || posts.at(-1).targetDate !== targetDate) throw new Error(`${width}px ${scope}: 批量请求错误`)
+      assert.deepEqual(posts.at(-1).occurrences, confirmedCourses.map(({ id, teacherId, startTime, endTime }) => ({ id, teacherId, startTime, endTime })),
+        `${width}px ${scope}: 请求应提交弹窗列出的课次及其预览时间`)
       if (width >= 600) {
         if (await page.locator(`.combined-grid .day-lane[data-date="${sourceDate}"] .course-bar`).count()) throw new Error(`${width}px ${scope}: 原日期仍有课程`)
-        if (await page.locator(`.combined-grid .day-lane[data-date="${targetDate}"] .course-bar`).count() !== 2) throw new Error('PC 目标日期未显示两节课')
+        assert.equal(await page.locator(`.combined-grid .day-lane[data-date="${targetDate}"] .course-bar`).count(), confirmedCourses.length)
         const nextCount = await page.locator(`.combined-grid .day-lane[data-date="${nextSaturday}"] .course-bar`).count()
         if (nextCount !== (scope === 'once' ? 2 : 0)) throw new Error(`${width}px ${scope}: 下周六课程与调课范围不符`)
+        if (filtered) {
+          await page.getByRole('button', { name: '全部教师' }).click()
+          const original = page.locator(`.combined-grid .day-lane[data-date="${sourceDate}"] .course-bar`)
+          await expect(original).toHaveText(/课程b/)
+        }
       } else {
         const calendar = page.locator('.mobile-two-weeks')
         if (await calendar.getByText('课程a', { exact: true }).count() < 1 || await calendar.getByText('课程b', { exact: true }).count() < 1) throw new Error(`${width}px ${scope}: 调课后课程未显示`)

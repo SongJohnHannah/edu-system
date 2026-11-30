@@ -98,7 +98,7 @@
             <label for="attendance-hours">本次扣除课时（每人）</label>
             <div class="hours-adjuster">
               <OfficeButton type="button" class="btn btn-secondary" aria-label="减少 0.5 课时" @click="adjustAttendanceHours(-0.5)" :disabled="submitting || !validAttendanceHours || attendanceHours <= 0.5">−0.5</OfficeButton>
-              <input id="attendance-hours" class="input" type="number" v-model.number="attendanceHours" min="0.5" max="999.5" step="0.5" inputmode="decimal" aria-label="本次扣除课时" :aria-invalid="!validAttendanceHours" aria-describedby="attendance-hours-hint" :disabled="submitting" />
+              <input id="attendance-hours" class="input" type="number" v-model.number="attendanceHours" min="0.5" max="999.5" step="0.5" inputmode="decimal" aria-label="本次扣除课时" :aria-invalid="!validAttendanceHours" aria-describedby="attendance-hours-hint" :disabled="submitting" @input="attendanceHoursEdited = true" />
               <OfficeButton type="button" class="btn btn-secondary" aria-label="增加 0.5 课时" @click="adjustAttendanceHours(0.5)" :disabled="submitting || !validAttendanceHours || attendanceHours >= 999.5">+0.5</OfficeButton>
             </div>
             <p id="attendance-hours-hint" class="hours-hint">课程默认 {{ selectedCourse?.hoursPerClass ?? 1 }} 课时，调整仅对本次点名生效。</p>
@@ -288,6 +288,7 @@ const courseStudents = ref([])
 const giftStudentIds = ref([])
 const showConfirmModal = ref(false)
 const attendanceHours = ref(1)
+const attendanceHoursEdited = ref(false)
 const validAttendanceHours = computed(() => Number.isFinite(attendanceHours.value)
   && attendanceHours.value >= 0.5 && attendanceHours.value <= 999.5 && attendanceHours.value % 0.5 === 0)
 
@@ -327,6 +328,7 @@ const insufficientStudents = computed(() => validAttendanceHours.value ? checked
 function adjustAttendanceHours(delta) {
   if (submitting.value || !validAttendanceHours.value) return
   attendanceHours.value = Math.min(999.5, Math.max(0.5, attendanceHours.value + delta))
+  attendanceHoursEdited.value = true
 }
 
 function normalRemaining(student) {
@@ -370,6 +372,7 @@ async function handleConfirmClick() {
     return
   }
   attendanceHours.value = Number(course.hoursPerClass ?? 1)
+  attendanceHoursEdited.value = false
   showConfirmModal.value = true
 }
 
@@ -574,13 +577,14 @@ async function submitAttendance() {
   if (!validAttendanceHours.value) return toast.error('课时须为 0.5 至 999.5 的半课时倍数')
   const hoursDeducted = attendanceHours.value
   const date = selectedDate.value
-  const occurrenceId = selectedCourse.value.id
+  const course = selectedCourse.value
+  const occurrenceId = course.id
 
   submitting.value = true
   try {
     // 重新读取实际课次；固定课表、交接和名单可能在弹窗打开后改变。
     const freshOccurrences = await getCourseOccurrences(date, date)
-    if (selectedDate.value !== date || selectedCourse.value?.id !== occurrenceId) return
+    if (!showConfirmModal.value || selectedDate.value !== date || selectedCourse.value?.id !== occurrenceId) return
     const freshCourse = (freshOccurrences || []).find(c => c.id === occurrenceId)
     if (!freshCourse || (currentUserTeacherId.value && freshCourse.teacherId !== currentUserTeacherId.value)) {
       toast.error('该课次已变更或移交，请重新选择')
@@ -597,6 +601,13 @@ async function submitAttendance() {
       await loadOccurrencesForDate()
       return
     }
+    const expectedHoursPerClass = Number(freshCourse.hoursPerClass ?? 1)
+    if (expectedHoursPerClass !== Number(course.hoursPerClass ?? 1)) {
+      dayCourses.value = dayCourses.value.map(item => item.id === occurrenceId ? freshCourse : item)
+      if (!attendanceHoursEdited.value) attendanceHours.value = expectedHoursPerClass
+      toast.warning('课程默认课时已更新，请核对后重新确认')
+      return
+    }
 
     // 记录点名（后端会自动扣课时）
     const attendedIds = [...checkedStudents.value]
@@ -608,7 +619,8 @@ async function submitAttendance() {
       scheduleSlot: freshCourse.scheduleSlot ?? PRIMARY_SLOT,
       studentIds: attendedIds,
       giftStudentIds: attendedGiftIds,
-      hoursDeducted
+      hoursDeducted,
+      expectedHoursPerClass
     })
 
     // 写入已完成，后续读取失败不能再把点名提示为失败。
