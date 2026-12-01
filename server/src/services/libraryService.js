@@ -32,6 +32,10 @@ function searchTerm(value) {
   return typeof value === 'string' ? value.trim().slice(0, 255) : ''
 }
 
+function isbnSearchTerm(term) {
+  return normalizeIsbn(term) || (/^\d+$/.test(term) ? term : '')
+}
+
 export async function listStudents() {
   const [students] = await pool.execute("SELECT id, name FROM students WHERE status = 'active' ORDER BY name, id")
   return students
@@ -45,8 +49,10 @@ export async function lookupBook(value) {
 
 export async function listBooks(query) {
   const term = searchTerm(query.q)
-  const conditions = term ? 'WHERE INSTR(title, ?) > 0 OR INSTR(isbn, ?) > 0' : ''
-  const parameters = term ? [term, normalizeIsbn(term) || term] : []
+  const isbn = isbnSearchTerm(term)
+  const conditions = term ? `WHERE INSTR(title, ?) > 0${isbn ? ' OR INSTR(isbn, ?) > 0' : ''}` : ''
+  const parameters = term ? [term] : []
+  if (isbn) parameters.push(isbn)
   const [limit, offset] = paging(query.page)
   const [rows] = await pool.execute(`SELECT ${bookFields} FROM library_books ${conditions} ORDER BY title, id LIMIT ${limit} OFFSET ${offset}`, parameters)
   return paged(rows)
@@ -112,8 +118,10 @@ export async function listLoans(query) {
   }
   const term = searchTerm(query.q)
   if (term) {
-    conditions.push('(INSTR(b.title, ?) > 0 OR INSTR(l.student_name, ?) > 0 OR INSTR(b.isbn, ?) > 0)')
-    values.push(term, term, normalizeIsbn(term) || term)
+    const isbn = isbnSearchTerm(term)
+    conditions.push(`(INSTR(b.title, ?) > 0 OR INSTR(l.student_name, ?) > 0${isbn ? ' OR INSTR(b.isbn, ?) > 0' : ''})`)
+    values.push(term, term)
+    if (isbn) values.push(isbn)
   }
   const sort = query.status === 'returned' ? 'l.returned_at DESC' : 'l.borrowed_at ASC'
   const [limit, offset] = paging(query.page)

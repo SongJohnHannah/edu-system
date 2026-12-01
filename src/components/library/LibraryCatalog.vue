@@ -1,5 +1,5 @@
 <template>
-  <section class="library-panel" aria-labelledby="library-catalog-heading">
+  <section v-show="editorIsbn === null" class="library-panel" aria-labelledby="library-catalog-heading">
     <div class="library-catalog-heading library-panel-heading">
       <h2 id="library-catalog-heading">书库</h2>
       <button ref="addBook" type="button" class="library-button primary" @click="editBook()">录入图书</button>
@@ -16,7 +16,7 @@
       <li v-for="book in books" :key="book.id" class="library-catalog-book">
         <button type="button" class="library-book-card" :aria-label="`编辑《${book.title}》`" @click="editBook(book.isbn)">
           <span class="library-book-art"><img v-if="book.cover" :src="book.cover" alt="" loading="lazy" /><NavIcon v-else name="library" :size="40" /></span>
-          <span class="library-book-info"><strong>{{ book.title }}</strong><small>{{ book.isbn }}</small></span>
+          <span class="library-book-info"><strong>{{ book.title }}</strong><small>{{ book.isbn }}</small><span class="library-book-edit-label">编辑</span></span>
         </button>
       </li>
     </ul>
@@ -27,7 +27,7 @@
     </div>
   </section>
   <div v-if="editorIsbn !== null" ref="editor" class="library-catalog-editor" tabindex="-1" role="region" aria-label="图书资料编辑">
-    <button type="button" class="library-button" @click="closeEditor">收起编辑</button>
+    <button type="button" class="library-button" @click="closeEditor">返回书库</button>
     <LibraryBookForm :key="editorIsbn" :initial-isbn="editorIsbn" @saved="load()" />
   </div>
 </template>
@@ -78,8 +78,9 @@ async function editBook(isbn = '') {
   editor.value?.scrollIntoView({ block: 'start' })
 }
 
-function closeEditor() {
+async function closeEditor() {
   editorIsbn.value = null
+  await nextTick()
   if (previousFocus?.isConnected) previousFocus.focus()
   else addBook.value?.focus()
 }

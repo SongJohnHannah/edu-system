@@ -2,11 +2,17 @@
   <section class="library-panel" aria-labelledby="library-records-heading">
     <div class="library-panel-heading">
       <h2 id="library-records-heading">{{ returning ? '办理还书' : '借阅记录' }}</h2>
-      <p v-if="returning">识别书背条码，核对学生和借阅记录后确认归还。</p>
+      <p v-if="returning">搜索书名或扫描 ISBN，核对借阅记录后确认归还。</p>
     </div>
 
-    <LibraryIsbnInput v-if="returning" input-id="return-isbn" :model-value="isbnInput" :disabled="loading || saving"
-      @update:model-value="changeIsbn" @isbn="matchIsbn" />
+    <LibraryBookCard v-if="returning" heading-id="library-return-book" :status="book ? '已入库' : ''">
+      <LibraryBookSearch input-id="return-isbn" :model-value="isbnInput" :disabled="loading || saving"
+        @update:model-value="changeIsbn" @isbn="matchIsbn" />
+      <div v-if="book" class="library-book-details">
+        <div class="library-cover-preview"><img :src="book.cover" alt="图书封面" /></div>
+        <p class="library-return-book-name">{{ book.title }}</p>
+      </div>
+    </LibraryBookCard>
     <template v-else>
       <div class="library-toggle" role="group" aria-label="借阅记录状态">
         <button v-for="item in statuses" :key="item.value" type="button" :aria-pressed="status === item.value" @click="setStatus(item.value)">{{ item.label }}</button>
@@ -59,13 +65,15 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../../utils/api.js'
-import LibraryIsbnInput from './LibraryIsbnInput.vue'
+import LibraryBookSearch from './LibraryBookSearch.vue'
+import LibraryBookCard from './LibraryBookCard.vue'
 
 const props = defineProps({ returning: Boolean })
 const statuses = [{ value: 'outstanding', label: '待归还' }, { value: 'returned', label: '历史记录' }]
 const status = ref('outstanding')
 const isbnInput = ref('')
 const isbn = ref('')
+const book = ref(null)
 const query = ref('')
 const appliedQuery = ref('')
 const records = ref([])
@@ -83,7 +91,7 @@ let request = 0
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 function dateTime(value) { return value ? formatter.format(new Date(value)) : '—' }
 
-async function load(targetPage = 1) {
+async function load(targetPage = 1, lookupBook = false) {
   const current = ++request
   loading.value = true
   error.value = ''
@@ -92,8 +100,12 @@ async function load(targetPage = 1) {
   if (isbn.value) params.set('isbn', isbn.value)
   if (appliedQuery.value) params.set('q', appliedQuery.value)
   try {
-    const data = await api.get(`/library/loans?${params}`)
+    const [data, details] = await Promise.all([
+      api.get(`/library/loans?${params}`),
+      lookupBook ? api.get(`/library/books/lookup?${new URLSearchParams({ isbn: isbn.value })}`) : null
+    ])
     if (current !== request) return
+    if (details) book.value = details.book
     records.value = data.items
     hasMore.value = data.hasMore
     page.value = targetPage
@@ -107,6 +119,7 @@ async function load(targetPage = 1) {
 
 function changeIsbn(value) {
   if (value !== isbnInput.value) {
+    book.value = null
     records.value = []
     selectedId.value = ''
     page.value = 1
@@ -120,7 +133,7 @@ function changeIsbn(value) {
 function matchIsbn(code) {
   receipt.value = ''
   isbn.value = code
-  void load()
+  void load(1, true)
 }
 
 function setStatus(value) {

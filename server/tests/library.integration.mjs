@@ -15,6 +15,7 @@ const name = `edu_system_test_library_${process.pid}_${Date.now()}`
 let conn, pool, server, browser, created = false
 
 const isbn = '9787536692930'
+const bookSearchLabel = '书名或 ISBN'
 const jpeg = (data) => ({ name: 'test.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(data.split(',')[1], 'base64') })
 
 async function coverPhoto(page) {
@@ -119,18 +120,25 @@ try {
     navigator.mediaDevices.getUserMedia = async constraints => {
       if (constraints.audio !== false || constraints.video.facingMode.ideal !== 'environment') throw new Error('需要后置相机，无需麦克风')
       const frame = new Image()
-      frame.src = window.libraryCameraFrame
+      const { data, width, height } = window.libraryCameraFrames.shift()
+      frame.src = data
       await frame.decode()
       const canvas = document.createElement('canvas')
-      canvas.width = frame.width
-      canvas.height = frame.height
+      canvas.width = width
+      canvas.height = height
       const ctx = canvas.getContext('2d')
       const stream = canvas.captureStream(24)
       const [track] = stream.getTracks()
-      window.libraryCameraTrack = track
+      window.libraryCameraTracks.push(track)
+      const scale = Math.min(width * 0.62 / frame.width, height * 0.55 / frame.height)
+      const dw = frame.width * scale, dh = frame.height * scale
       const timer = setInterval(() => {
         if (track.readyState === 'ended') clearInterval(timer)
-        else ctx.drawImage(frame, 0, 0)
+        else {
+          ctx.fillStyle = '#dcb083'
+          ctx.fillRect(0, 0, width, height)
+          ctx.drawImage(frame, (width - dw) / 2, (height - dh) / 2, dw, dh)
+        }
       }, 50)
       return stream
     }
@@ -143,41 +151,73 @@ try {
   const libraryNavigation = page.getByRole('navigation', { name: '图书馆导航' })
   await libraryNavigation.waitFor()
   assert.equal(await page.locator('.mobile-tab-bar').count(), 0)
-  assert.equal(await page.getByRole('button', { name: '拍条码', exact: true }).isDisabled(), true)
+  assert.equal(await page.getByRole('button', { name: '扫描 ISBN', exact: true }).isDisabled(), true)
   await page.locator('#library-student').click()
   await page.locator('.n-base-select-option').filter({ hasText: '小文' }).click()
   assert.equal(await page.getByText('已归档学生', { exact: true }).count(), 0)
   const barcode = await barcodePhoto(page, isbn)
   const cover = await coverPhoto(page)
-  async function takePhoto(label, data) {
-    await page.evaluate(image => { window.libraryCameraFrame = image }, data)
+  async function openCamera(label, data, width = 600, height = 960, nextPhoto) {
+    await page.evaluate(frames => {
+      window.libraryCameraFrames = frames
+      window.libraryCameraTracks = []
+    }, [{ data, width, height }, ...(nextPhoto ? [{ data: nextPhoto, width, height }] : [])])
     await page.getByRole('button', { name: label, exact: true }).click()
-    const camera = page.getByRole('dialog', { name: label })
-    await camera.getByRole('button', { name: '拍照识别' }).click()
-    await camera.waitFor({ state: 'hidden' })
-    assert.equal(await page.evaluate(() => window.libraryCameraTrack.readyState), 'ended')
+    return page.getByRole('dialog', { name: label })
   }
-  await takePhoto('拍条码', barcode)
+  async function checkRelease(camera, index = 0) {
+    await camera.waitFor({ state: 'hidden' })
+    await page.waitForFunction(trackIndex => window.libraryCameraTracks[trackIndex]?.readyState === 'ended', index)
+  }
+  const scan = await openCamera('扫描 ISBN', barcode, 600, 960, cover)
+  await scan.waitFor({ state: 'visible' })
+  assert.equal(await scan.getByRole('button', { name: '拍照识别' }).count(), 0)
   await page.getByText('首次录入', { exact: true }).waitFor().catch(async error => {
-    throw new Error(`条码照片未进入首次录入：${await page.locator('.library-panel').innerText()}`, { cause: error })
+    throw new Error(`实时扫码未进入首次录入：${await page.locator('.library-panel').innerText()}`, { cause: error })
   })
-  assert.equal(await page.getByLabel('ISBN', { exact: true }).inputValue(), isbn)
+  await checkRelease(scan)
+  assert.equal(await page.getByLabel(bookSearchLabel, { exact: true }).inputValue(), isbn)
+  assert.equal(await page.getByRole('region', { name: '图书资料', exact: true }).getByLabel(bookSearchLabel, { exact: true }).count(), 1)
 
   const ocrResult = await call('/library/covers/recognize', admin.accessToken, 'POST', { cover })
   if (process.env.LIBRARY_MEDIAOCR_ROOT) {
     assert.equal(ocrResult.status, 200)
     assert.equal((await ocrResult.json()).titles[0], '三体')
   } else assert.equal(ocrResult.status, 503)
-  await takePhoto('拍封面', cover)
+  const coverCamera = page.getByRole('dialog', { name: '拍封面', exact: true })
+  await coverCamera.locator('video').waitFor({ state: 'visible' })
+  assert.equal(await coverCamera.locator('video').evaluate(video => getComputedStyle(video).objectFit), 'cover')
+  const coverRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/library/covers/recognize'))
+  await coverCamera.getByRole('button', { name: '拍照识别' }).click()
+  await checkRelease(coverCamera, 1)
+  assert.ok((await coverRequest).postDataJSON().cover.length <= 640_000)
   await page.getByRole('img', { name: '图书封面' }).waitFor()
   const title = page.getByLabel('书名', { exact: true })
+  if (process.env.LIBRARY_MEDIAOCR_ROOT) await page.waitForFunction(() => document.querySelector('#library-borrow-heading-title')?.value === '三体')
+  const coverPixels = await page.getByRole('img', { name: '图书封面' }).evaluate(async image => {
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    return Array.from(ctx.getImageData(Math.round(canvas.width * .05), Math.round(canvas.height * .05), 1, 1).data)
+  })
+  assert.ok(coverPixels[0] > 235 && coverPixels[1] > 224 && coverPixels[2] > 198, '裁剪后应保留封面，去掉桌面底色')
   await title.fill('三体（教师修改）')
+  await page.getByRole('button', { name: '裁剪封面', exact: true }).click()
+  const crop = page.getByRole('dialog', { name: '裁剪封面', exact: true })
+  await crop.getByRole('button', { name: '左上角' }).press('ArrowRight')
+  await crop.getByRole('button', { name: '确认裁剪' }).click()
   await page.getByRole('button', { name: '确认借出' }).click()
   await page.getByText('已为小文借出《三体（教师修改）》一本').waitFor()
   const { book } = await (await call(`/library/books/lookup?isbn=${isbn}`, other)).json()
   assert.equal(book.title, '三体（教师修改）')
   assert.match(book.cover, /^data:image\/jpeg;base64,/)
   assert.ok(book.cover.length <= 58_000 && book.cover.length < cover.length)
+  const englishIsbn = '9780140328721'
+  const englishBook = await call('/library/books', admin.accessToken, 'POST', { isbn: englishIsbn, title: '三体 / The Three Body Problem', cover: book.cover })
+  assert.equal(englishBook.status, 201)
   const denied = await call('/library/loans', other, 'POST', { requestId: randomUUID(), studentId: 'archived', book: { id: book.id } })
   assert.equal(denied.status, 404)
 
@@ -187,16 +227,24 @@ try {
   await conn.execute("UPDATE library_loans SET borrowed_at = DATE_SUB(borrowed_at, INTERVAL 2 DAY) WHERE student_id = 'student-b'")
   const pending = await (await call('/library/loans', teacher.accessToken)).json()
   assert.deepEqual(pending.items.map(item => [item.studentName, item.daysOut]), [['小余', 2], ['小文', 0]])
+  const partialIsbn = await call('/library/books?q=6692930', teacher.accessToken)
+  assert.equal(partialIsbn.status, 200)
+  assert.deepEqual((await partialIsbn.json()).items.map(item => item.isbn), [isbn])
+  const noMatchingLoans = await call(`/library/loans?${new URLSearchParams({ q: '不存在的测试书名' })}`, teacher.accessToken)
+  assert.equal(noMatchingLoans.status, 200)
+  assert.deepEqual((await noMatchingLoans.json()).items, [])
 
   await libraryNavigation.getByRole('link', { name: '还书', exact: true }).click()
-  await page.locator('.library-panel input[type="file"]').last().setInputFiles(jpeg(barcode))
+  await page.setViewportSize({ width: 1024, height: 768 })
+  const returnScan = await openCamera('扫描 ISBN', barcode, 960, 720)
   await page.getByRole('radio', { name: /^小余/ }).waitFor()
+  await page.getByRole('img', { name: '图书封面' }).waitFor()
+  await checkRelease(returnScan)
   assert.equal(await page.getByRole('button', { name: '确认归还' }).isDisabled(), true)
   await page.getByRole('radio', { name: /^小余/ }).check()
   await page.getByRole('button', { name: '确认归还' }).click()
   await page.getByText('已归还 小余 的《三体（教师修改）》一本').waitFor()
-  await page.getByLabel('ISBN', { exact: true }).fill(isbn)
-  await page.getByRole('button', { name: '查找 ISBN' }).click()
+  await page.locator('.library-panel input[type="file"]').last().setInputFiles(jpeg(barcode))
   await page.getByRole('radio', { name: /^小文/ }).waitFor()
   assert.equal(await page.getByRole('radio', { name: /^小文/ }).isChecked(), true)
   await libraryNavigation.getByRole('link', { name: '记录', exact: true }).click()
@@ -206,9 +254,45 @@ try {
   assert.equal(await page.getByRole('cell', { name: '小文' }).count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   await libraryNavigation.getByRole('link', { name: '书库' }).click()
-  await page.getByRole('button', { name: '编辑《三体（教师修改）》' }).click()
-  await page.getByRole('heading', { name: '录入图书' }).waitFor()
+  const bookCard = page.getByRole('button', { name: '编辑《三体（教师修改）》' })
+  assert.equal(await bookCard.locator('img').evaluate(image => getComputedStyle(image).objectFit), 'cover')
+  await bookCard.click()
+  await page.getByRole('heading', { name: '编辑图书' }).waitFor()
   assert.equal(await page.getByRole('textbox', { name: '书名' }).inputValue(), '三体（教师修改）')
+  await page.getByRole('button', { name: '返回书库', exact: true }).click()
+  await page.getByRole('button', { name: '录入图书', exact: true }).click()
+  for (const [width, height] of [[768, 1024], [1440, 900]]) {
+    await page.setViewportSize({ width, height })
+    const knownScan = await openCamera('扫描 ISBN', barcode, 960, 720)
+    await checkRelease(knownScan)
+    await page.getByText('已入库', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('dialog', { name: '拍封面' }).count(), 0)
+  }
+  const bookSearch = page.getByLabel(bookSearchLabel, { exact: true })
+  const submitSearch = () => page.getByRole('button', { name: '搜索', exact: true }).click()
+  await bookSearch.fill('三体')
+  await submitSearch()
+  const matches = page.getByRole('list', { name: '匹配的图书' })
+  await matches.getByRole('button', { name: /三体（教师修改）/ }).click()
+  await page.getByText('已入库', { exact: true }).waitFor()
+  assert.equal(await bookSearch.inputValue(), isbn)
+  await bookSearch.fill('three body')
+  await submitSearch()
+  await page.getByText('已入库', { exact: true }).waitFor()
+  assert.equal(await bookSearch.inputValue(), englishIsbn)
+  await bookSearch.fill('不存在的测试书名')
+  await submitSearch()
+  await page.getByText('书库没有找到这本书。可修改书名，或扫描、输入 ISBN。', { exact: true }).waitFor()
+  const pairedIsbn = '9787515108421'
+  const pairedBarcode = await barcodePhoto(page, pairedIsbn)
+  await page.locator('.library-book-editor input[multiple]').setInputFiles([jpeg(cover), jpeg(pairedBarcode)])
+  await page.getByText('首次录入', { exact: true }).waitFor()
+  await page.getByRole('img', { name: '图书封面' }).waitFor()
+  assert.equal(await bookSearch.inputValue(), pairedIsbn)
+  if (process.env.LIBRARY_MEDIAOCR_ROOT) await page.waitForFunction(() => document.querySelector('#library-catalog-editor-heading-title')?.value === '三体')
+  await page.locator('.library-book-editor input[multiple]').setInputFiles([jpeg(barcode), jpeg(cover)])
+  await page.getByText('已入库', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('img', { name: '图书封面' }).getAttribute('src'), book.cover)
   await page.getByRole('link', { name: '返回教务系统' }).click()
   await page.getByRole('heading', { name: '教师工作台' }).waitFor()
   assert.deepEqual(pageErrors, [])
