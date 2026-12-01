@@ -24,7 +24,7 @@
         </div>
         <div class="library-input-group">
           <label class="library-field" :for="`${headingId}-title`">书名</label>
-          <input :id="`${headingId}-title`" v-model="title" class="library-input" maxlength="255" :disabled="stage === 'save'" placeholder="识别结果可修改，也可以手动填写" />
+          <input :id="`${headingId}-title`" v-model="title" class="library-input" :maxlength="titleLimit" :disabled="stage === 'save'" placeholder="识别结果可修改，也可以手动填写" />
           <div class="library-inline">
             <LibraryCamera ref="coverCamera" label="拍封面" :disabled="busy" @photo="recognizeCoverPhoto" />
             <button type="button" class="library-button" :disabled="busy" @click="gallery.click()">选择封面照片</button>
@@ -32,9 +32,10 @@
             <input ref="gallery" type="file" accept="image/*" hidden @change="setCover" />
           </div>
           <p v-if="stage === 'cover'" class="library-empty" role="status">正在识别封面书名…</p>
-          <div v-if="candidates.length > 1" class="library-candidates">
-            <span>识别结果</span>
-            <button v-for="candidate in candidates" :key="candidate" type="button" class="library-button compact" :disabled="busy" @click="title = candidate">{{ candidate }}</button>
+          <div v-if="candidates.length" class="library-candidates">
+            <span>点击添加到书名</span>
+            <button v-for="candidate in candidates" :key="candidate" type="button" class="library-button compact" :disabled="busy"
+              :aria-label="`添加「${candidate}」到书名`" @click="appendTitle(candidate)">{{ candidate }}</button>
           </div>
           <p v-if="coverMessage" class="library-empty" role="status">{{ coverMessage }}</p>
         </div>
@@ -66,6 +67,7 @@ import { suggestCoverCorners } from './coverCrop.js'
 const props = defineProps({ borrow: Boolean, initialIsbn: { type: String, default: '' } })
 const emit = defineEmits(['saved'])
 const headingId = props.borrow ? 'library-borrow-heading' : 'library-catalog-editor-heading'
+const titleLimit = 255
 const studentId = ref('')
 const students = ref([])
 const studentLoading = ref(false)
@@ -170,6 +172,18 @@ async function applyCoverCrop(points) {
   finally { stage.value = '' }
 }
 
+function appendTitle(candidate) {
+  const current = title.value.trimEnd()
+  const next = current ? `${current} ${candidate}` : candidate
+  if (next.length > titleLimit) {
+    coverMessage.value = `书名最多 ${titleLimit} 个字符，请先删减再添加。`
+    return
+  }
+  title.value = next
+  lastRecognizedTitle = ''
+  coverMessage.value = ''
+}
+
 async function updateCover(source, points) {
   coverMessage.value = ''
   candidates.value = []
@@ -188,7 +202,6 @@ async function updateCover(source, points) {
       title.value = lastRecognizedTitle
     }
     if (!candidates.value.length) coverMessage.value = '没有识别到书名，可直接填写。'
-    else if (!autoFill && candidates.value.length === 1 && candidates.value[0] !== title.value) coverMessage.value = `识别到「${candidates.value[0]}」，可手动更正书名。`
   } catch (err) { coverMessage.value = err.message }
 }
 
