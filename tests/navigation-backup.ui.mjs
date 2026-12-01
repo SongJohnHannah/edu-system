@@ -1,6 +1,8 @@
 import { chromium } from '@playwright/test'
 
-const desktopRouteOrder = ['/', '/students', '/weekly-schedule', '/trial-bookings', '/attendance', '/courses', '/calendar', '/teachers', '/teacher-stats', '/handovers']
+const navigationOrder = ['/', '/students', '/weekly-schedule', '/trial-bookings', '/attendance', '/courses', '/calendar', '/teachers', '/teacher-stats', '/library', '/handovers']
+const workbenchOrder = ['/attendance', '/students', '/library', '/courses', '/trial-bookings']
+const previewUrl = process.env.NAVIGATION_PREVIEW_URL || 'http://127.0.0.1:4174'
 const browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || undefined })
 try {
   for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [700, 900], [600, 900], [956, 440], [844, 390], [390, 844], [320, 700]]) for (const role of ['admin', 'teacher']) {
@@ -30,6 +32,9 @@ try {
         importCalls++
         return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: '仅支持系统备份中的数据语句' }) })
       }
+      if (pathname.endsWith('/library/books')) {
+        return route.fulfill({ json: { items: [], hasMore: false } })
+      }
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
     })
     try {
@@ -37,8 +42,9 @@ try {
       page.setDefaultTimeout(15000)
       const errors = []
       page.on('pageerror', error => errors.push(error.message))
-      await page.goto('http://127.0.0.1:4174/profile', { waitUntil: 'domcontentloaded' })
+      await page.goto(`${previewUrl}/profile`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('heading', { name: '个人账户' }).waitFor({ state: 'visible' })
+      const expectedOrder = role === 'admin' ? navigationOrder : navigationOrder.filter(route => route !== '/handovers')
       if (width < 600) {
         if (await page.locator('.mobile-header').count()) throw new Error(`${width}px 手机顶部栏仍存在`)
         const mainTop = (await page.locator('main.main').boundingBox())?.y
@@ -49,13 +55,16 @@ try {
         const mobileLinks = await page.locator('.mobile-tab-bar a, .mobile-more-menu a').evaluateAll(nodes => nodes.map(node => ({
           route: node.getAttribute('href'), icon: !!node.querySelector('svg')
         })))
-        const expectedOrder = role === 'admin' ? desktopRouteOrder : desktopRouteOrder.filter(route => route !== '/handovers')
         const actualOrder = mobileLinks.map(item => item.route).filter(route => route !== '/profile')
-        if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) throw new Error(`${width}px ${role} 手机导航顺序与 PC/iPad 不一致：${actualOrder.join(', ')}`)
+        if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) throw new Error(`${width}px ${role} 手机导航顺序错误：${actualOrder.join(', ')}`)
         const missingIcons = mobileLinks.filter(item => !item.icon).map(item => item.route)
         if (missingIcons.length) throw new Error(`${width}px ${role} 手机导航缺少图标：${missingIcons.join(', ')}`)
         const missingActionIcons = await page.locator('.mobile-more-menu button:not(:has(svg, [role="img"]))').allTextContents()
         if (missingActionIcons.length) throw new Error(`${width}px ${role} 手机更多操作缺少图标：${missingActionIcons.join(', ')}`)
+        const more = page.locator('.mobile-more-menu')
+        if (!await more.getByRole('link', { name: '个人资料' }).isVisible() || !await more.getByRole('button', { name: '退出登录' }).isVisible()) {
+          throw new Error(`${width}px ${role} 手机更多菜单缺少账户入口`)
+        }
       } else {
         if (await page.getByRole('button', { name: '打开导航' }).count()) throw new Error(`${width}px PC/iPad 导航仍需多点一次打开`)
         const nav = page.locator('.desktop-nav .nav')
@@ -75,10 +84,16 @@ try {
         await nav.getByRole('button', { name: '更多' }).click()
         await nav.getByRole('link', { name: '教师统计' }).waitFor({ state: 'visible' })
         if (!await nav.getByRole('link', { name: '课程安排' }).isVisible()) throw new Error('桌面更多菜单缺少课程入口')
+        const actualOrder = await nav.locator('a').evaluateAll(nodes => nodes.map(node => node.getAttribute('href')))
+        if (JSON.stringify(actualOrder) !== JSON.stringify(expectedOrder)) throw new Error(`${width}px ${role} 桌面导航顺序错误：${actualOrder.join(', ')}`)
         await page.getByRole('button', { name: '账户' }).click()
         const summary = page.locator('.account-summary')
         await summary.waitFor({ state: 'visible' })
         if (role === 'admin' && (await summary.textContent()).trim() !== '测试管理员') throw new Error('管理员角色标签重复')
+        const account = page.locator('.account-dropdown')
+        if (!await account.getByRole('link', { name: '个人资料' }).isVisible() || !await account.getByRole('button', { name: '退出登录' }).isVisible()) {
+          throw new Error(`${width}px ${role} 桌面账户菜单缺少账户入口`)
+        }
       }
       const backupButton = width < 600
         ? page.locator('.mobile-more-menu').getByRole('button', { name: '数据备份与恢复' })
@@ -124,20 +139,50 @@ try {
         if (importCalls !== 1) throw new Error(`${width}px 恢复请求次数错误`)
       }
       if (width === 390 && role === 'admin') {
-        await page.goto('http://127.0.0.1:4174/trial-bookings')
+        await page.goto(`${previewUrl}/trial-bookings`)
         await page.locator('.mobile-tab-bar a[href="/trial-bookings"].tab-active').waitFor({ state: 'visible' })
         if (await page.locator('.mobile-tab-bar button.tab-active').count()) throw new Error('试听预约错误地高亮了更多')
-        await page.goto('http://127.0.0.1:4174/courses')
+        await page.goto(`${previewUrl}/courses`)
         await page.locator('.mobile-tab-bar button.tab-active').waitFor({ state: 'visible' })
         if (await page.locator('.mobile-tab-bar a[href="/trial-bookings"].tab-active').count()) throw new Error('课程页错误地高亮了试听预约')
       }
       if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)) throw new Error(`${width}px ${role} 整页横向溢出`)
+
+      await page.goto(previewUrl)
+      await page.getByRole('heading', { name: '教师工作台' }).waitFor({ state: 'visible' })
+      const quickActions = page.locator('.actions-grid')
+      const actualActions = await quickActions.locator('a').evaluateAll(nodes => nodes.map(node => node.getAttribute('href')))
+      const expectedActions = role === 'admin' ? workbenchOrder : workbenchOrder.filter(route => route !== '/library')
+      if (JSON.stringify(actualActions) !== JSON.stringify(expectedActions)) {
+        throw new Error(`${width}px ${role} 工作台快捷入口顺序错误：${actualActions.join(', ')}`)
+      }
+      if (role === 'admin') {
+        await quickActions.getByRole('link', { name: '图书馆', exact: true }).click()
+      } else {
+        const header = page.locator(width < 600 ? '.mobile-tab-bar' : '.desktop-nav')
+        await header.getByRole('button', { name: '更多' }).click()
+        const menu = page.locator(width < 600 ? '.mobile-more-menu' : '.nav-more-dropdown')
+        await menu.getByRole('link', { name: '图书馆', exact: true }).click()
+      }
+      const libraryNav = page.getByRole('navigation', { name: '图书馆导航' })
+      await libraryNav.waitFor({ state: 'visible' })
+      if (JSON.stringify(await libraryNav.getByRole('link').allTextContents()) !== JSON.stringify(['借书', '还书', '记录', '书库'])) {
+        throw new Error(`${width}px ${role} 缺少图书馆管理入口`)
+      }
+      await libraryNav.getByRole('link', { name: '书库' }).click()
+      await page.getByRole('button', { name: '录入图书' }).click()
+      await page.getByRole('heading', { name: '录入图书' }).waitFor({ state: 'visible' })
+      if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)) {
+        throw new Error(`${width}px ${role} 图书馆页面横向溢出`)
+      }
+      await page.getByRole('link', { name: '返回教务系统' }).click()
+      await page.getByRole('heading', { name: '教师工作台' }).waitFor({ state: 'visible' })
       if (errors.length) throw new Error(`${width}px ${role} 脚本错误：${errors.join('; ')}`)
     } finally {
       await context.close()
     }
   }
-  console.log('全局导航与备份：PC/iPad 直接导航、600px 窄屏换行、手机竖横屏两角色顺序与图标、导出、恢复确认和失败反馈通过')
+  console.log('PC/iPad/H5 两种角色的工作台、导航尺寸、账户菜单和备份回归通过')
 } finally {
   await browser.close()
 }

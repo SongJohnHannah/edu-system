@@ -1,3 +1,5 @@
+import { loginDestination } from './libraryLogin.js'
+
 const API_BASE = '/edusystem/api'
 export const apiUrl = path => `${API_BASE}${path}`
 
@@ -78,14 +80,14 @@ async function request(method, path, data = null) {
         response = await send()
       } else {
         clearTokens()
-        window.location.href = '/login'
+        window.location.href = loginDestination(window.location)
         throw new Error('登录已过期，请重新登录')
       }
     }
 
     if (response.status === 401) {
       clearTokens()
-      if (window.location.pathname !== '/login') window.location.href = '/login'
+      if (window.location.pathname !== '/login') window.location.href = loginDestination(window.location)
     }
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: '请求失败' }))

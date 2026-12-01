@@ -31,6 +31,9 @@ try {
   }
 
   process.env.DB_NAME = name
+  process.env.DB_USER = config.user
+  process.env.DB_PASSWORD = config.password
+  process.env.DB_SSL = '0'
   const backup = await import('../src/services/backupService.js')
   pool = (await import('../src/config/database.js')).default
 
@@ -58,9 +61,12 @@ try {
     VALUES ('substitute-1', 'course-1', '2099-01-05', 'teacher-2', 'teacher-1', '临时有事;记录', 'backup-test', ?)`,
   [JSON.stringify([{ id: 'conflict-1', type: 'teacher_overlap', date: '2099-01-06', time: '09:00—10:00', student: '冲突课', teacher: '代课老师' }])])
   await pool.execute("UPDATE attendance SET teaching_teacher_id = 'teacher-2', additional_schedule_id = 2 WHERE id = 'attendance-1'")
+  await pool.execute("INSERT INTO library_books (id, isbn, title, cover) VALUES ('book-1', '9780140328721', '阅读图书', 'sample-cover')")
+  await pool.execute(`INSERT INTO library_loans (id, book_id, student_id, student_name, borrowed_by, borrowed_by_name, borrowed_at)
+    VALUES ('loan-1', 'book-1', 'student-1', '正式学生', 'teacher-1', '老师', '2026-11-30 10:11:12.345')`)
 
   const snapshot = await backup.exportData()
-  assert.equal(snapshot.version, '7.0')
+  assert.equal(snapshot.version, '8.0')
   for (const table of backup.backupTables) assert.ok(snapshot.data.tables[table].length > 0, `${table} should be backed up`)
   const sql = await backup.exportSQL()
 
@@ -68,6 +74,7 @@ try {
     await pool.execute("UPDATE students SET name = '已改动' WHERE id = 'student-1'")
     await pool.execute("DELETE FROM trial_bookings WHERE id = 'trial-1'")
     await pool.execute("INSERT INTO settings (setting_key, setting_value) VALUES ('extra', '应被清除')")
+    await pool.execute("UPDATE library_books SET title = '已改动' WHERE id = 'book-1'")
   }
   const assertRestored = async () => {
     const [[student]] = await pool.execute("SELECT name FROM students WHERE id = 'student-1'")
@@ -101,6 +108,8 @@ try {
   const oldTables = { ...snapshot.data.tables }
   delete oldTables.course_substitutions
   delete oldTables.course_additional_schedules
+  delete oldTables.library_books
+  delete oldTables.library_loans
   for (const [table, rows] of Object.entries(oldTables)) {
     oldTables[table] = rows.map(({ additional_schedule_id, ...row }) => additional_schedule_id === undefined
       ? row : { ...row, schedule_slot: additional_schedule_id })
@@ -109,12 +118,14 @@ try {
     const restored = await backup.exportData()
     assert.deepEqual(restored.data.tables.course_additional_schedules, snapshot.data.tables.course_additional_schedules)
     assert.equal(restored.data.tables.attendance[0].additional_schedule_id, 2)
+    assert.deepEqual(restored.data.tables.library_books, snapshot.data.tables.library_books)
+    assert.deepEqual(restored.data.tables.library_loans, snapshot.data.tables.library_loans)
   }
   await backup.importData({ version: '5.0', data: { tables: oldTables } })
   assert.equal((await pool.execute('SELECT COUNT(*) AS total FROM course_substitutions'))[0][0].total, 0)
   await assertLegacyTimeRestored()
-  const oldSQL = sql.replace('SQL 备份 v7', 'SQL 备份 v5').split('\n')
-    .filter(line => !/^(DELETE FROM|INSERT INTO) (course_substitutions|course_additional_schedules)\b/.test(line))
+  const oldSQL = sql.replace('SQL 备份 v8', 'SQL 备份 v5').split('\n')
+    .filter(line => !/^(DELETE FROM|INSERT INTO) (course_substitutions|course_additional_schedules|library_books|library_loans)\b/.test(line))
     .map(line => line.replaceAll('`additional_schedule_id`', '`schedule_slot`')).join('\n')
   await backup.importSQL(sql)
   await backup.importSQL(oldSQL)
@@ -122,7 +133,7 @@ try {
   await assertLegacyTimeRestored()
   await backup.importSQL(sql)
   await assertRestored()
-  process.stdout.write('isolated backup restore passed: v7 SQL/JSON, legacy schedules and attendance, rollback, all tables\n')
+  process.stdout.write('isolated backup restore passed: v8 SQL/JSON, legacy schedules and attendance, rollback, all tables\n')
 } finally {
   if (pool) await pool.end()
   if (migration) await migration.end()

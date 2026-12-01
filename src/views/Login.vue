@@ -41,12 +41,14 @@
 
 <script setup>
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
+import { safeLoginReturn } from '../utils/libraryLogin.js'
 import { useAuthStore } from '../stores/auth.js'
 import LibraryScene from '../components/login/LibraryScene.vue'
 import { readSceneTheme } from '../components/login/libraryPreferences.js'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const sceneTheme = ref(readSceneTheme())
 
@@ -61,7 +63,7 @@ async function handleLogin() {
 
   try {
     await authStore.login(username.value, password.value)
-    router.push('/')
+    router.push(safeLoginReturn(route.query.redirect))
   } catch (err) {
     errorMsg.value = err.message || '登录失败'
   } finally {

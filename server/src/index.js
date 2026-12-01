@@ -18,6 +18,7 @@ import statsRoutes from './routes/stats.js'
 import backupRoutes from './routes/backup.js'
 import handoverRoutes from './routes/handovers.js'
 import trialBookingRoutes from './routes/trialBookings.js'
+import libraryRoutes from './routes/library.js'
 
 dotenv.config()
 
@@ -60,6 +61,7 @@ app.use(`${API_PREFIX}/stats`, verifyToken, statsRoutes)
 app.use(`${API_PREFIX}/backup`, verifyToken, requireRole('admin'), backupRoutes)
 app.use(`${API_PREFIX}/handovers`, verifyToken, handoverRoutes)
 app.use(`${API_PREFIX}/trial-bookings`, verifyToken, trialBookingRoutes)
+app.use(`${API_PREFIX}/library`, verifyToken, libraryRoutes)
 
 // 清理测试数据（仅管理员）
 app.delete(`${API_PREFIX}/admin/test-data`, verifyToken, requireRole('admin'), async (req, res, next) => {

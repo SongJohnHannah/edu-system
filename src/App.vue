@@ -5,7 +5,7 @@
       <div class="global-progress-bar"></div>
     </div>
     <!-- 桌面端顶部导航 -->
-    <header v-if="!isLoginPage" class="header desktop-nav">
+    <header v-if="!standalonePage" class="header desktop-nav">
       <div class="header-content">
         <div class="logo">
           <button type="button" class="brand-theme-switch" :aria-label="themeSwitchLabel" :title="themeSwitchLabel" @click="switchTheme">
@@ -45,14 +45,14 @@
       </div>
     </header>
 
-    <main class="main" :class="{ 'main-login': isLoginPage }">
+    <main class="main" :class="{ 'main-login': standalonePage }">
       <router-view v-slot="{ Component }">
         <component :is="Component" />
       </router-view>
     </main>
 
     <!-- 移动端底部 Tab 栏 -->
-    <nav v-if="!isLoginPage" class="mobile-tab-bar">
+    <nav v-if="!standalonePage" class="mobile-tab-bar">
       <AppNavLink v-for="item in primaryNavItems" :key="item.to" :item="item" link-class="tab-item" active-class="tab-active" show-icon :icon-size="22" />
       <button type="button" class="tab-item" :class="{ 'tab-active': showMoreMenu || moreMobileActive }" :aria-expanded="showMoreMenu" aria-controls="mobile-more-actions" @click="showMoreMenu = !showMoreMenu">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -63,7 +63,7 @@
     </nav>
 
     <!-- 移动端更多菜单 -->
-    <div class="mobile-more-overlay" v-if="showMoreMenu" @click="showMoreMenu = false">
+    <div class="mobile-more-overlay" v-if="showMoreMenu && !standalonePage" @click="showMoreMenu = false">
       <div id="mobile-more-actions" class="mobile-more-menu" @click.stop>
         <AppNavLink v-for="item in moreNavItems" :key="item.to" :item="item" link-class="more-item" show-icon @select="showMoreMenu = false" />
         <AppNavLink v-if="authUser" :item="accountNavItem" link-class="more-item" show-icon @select="showMoreMenu = false" />
@@ -138,6 +138,7 @@ import { useAppTheme } from './composables/useAppTheme.js'
 const router = useRouter()
 const toast = useToast()
 const isLoginPage = computed(() => router.currentRoute.value.path === '/login')
+const standalonePage = computed(() => isLoginPage.value || router.currentRoute.value.meta.standalone)
 const { selectedTheme, themeSwitchLabel, themeOverrides, cycleTheme } = useAppTheme(isLoginPage)
 
 function switchTheme() {

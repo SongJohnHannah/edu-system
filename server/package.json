@@ -15,6 +15,7 @@
     "test:substitution-integration": "node tests/substitution.integration.mjs",
     "test:cleanup-integration": "node tests/test-data-cleanup.integration.mjs",
     "test:backup-integration": "node tests/backup-restore.integration.mjs",
+    "test:library-integration": "node tests/library.integration.mjs",
     "test:account-integration": "node tests/account.integration.mjs",
     "test:future-trial-integration": "node tests/future-trials.integration.mjs",
     "test:attendance-e2e": "node tests/attendance-e2e.integration.mjs",

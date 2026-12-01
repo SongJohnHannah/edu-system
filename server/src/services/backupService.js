@@ -1,13 +1,14 @@
 import pool from '../config/database.js'
 
-export const backupTables = ['settings', 'classes', 'teachers', 'users', 'students', 'courses',
+const versionSevenTables = ['settings', 'classes', 'teachers', 'users', 'students', 'courses',
   'course_additional_schedules', 'course_schedule_versions', 'course_roster_versions', 'course_detail_versions', 'course_occurrence_changes',
   'trial_bookings', 'attendance', 'attendance_reversals', 'hour_records', 'course_handovers', 'course_substitutions']
+export const backupTables = [...versionSevenTables, 'library_books', 'library_loans']
 const extensionTables = ['attendance_reversals', 'trial_bookings', 'course_occurrence_changes',
   'course_additional_schedules', 'course_schedule_versions', 'course_roster_versions', 'course_detail_versions', 'course_handovers', 'course_substitutions']
-const versionSixTables = backupTables.filter(table => table !== 'course_additional_schedules')
+const versionSixTables = versionSevenTables.filter(table => table !== 'course_additional_schedules')
 const versionFiveTables = versionSixTables.filter(table => table !== 'course_substitutions')
-const tablesForVersion = { 5: versionFiveTables, 6: versionSixTables, 7: backupTables }
+const tablesForVersion = { 5: versionFiveTables, 6: versionSixTables, 7: versionSevenTables, 8: backupTables }
 const scheduleReferenceTables = new Set(['course_schedule_versions', 'course_occurrence_changes', 'trial_bookings', 'attendance', 'course_substitutions'])
 const invalid = message => Object.assign(new Error(message), { status: 400 })
 
@@ -31,14 +32,14 @@ export async function exportData() {
       tables[table] = rows
     }
     await conn.commit()
-    return { version: '7.0', exportedAt: new Date().toISOString(), source: 'mysql', data: { tables } }
+    return { version: '8.0', exportedAt: new Date().toISOString(), source: 'mysql', data: { tables } }
   } catch (error) { await conn.rollback(); throw error }
   finally { conn.release() }
 }
 
 export async function exportSQL() {
   const { data: { tables } } = await exportData()
-  const lines = ['-- 嘉言思听教务系统 SQL 备份 v7', `-- 导出时间: ${new Date().toISOString()}`]
+  const lines = ['-- 嘉言思听教务系统 SQL 备份 v8', `-- 导出时间: ${new Date().toISOString()}`]
   for (const table of [...backupTables].reverse()) lines.push(`DELETE FROM ${table};`)
   for (const table of backupTables) for (const row of tables[table]) {
     const columns = Object.keys(row)

@@ -22,6 +22,20 @@
     <template v-else-if="name === 'courses'">
       <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
     </template>
+    <template v-else-if="name === 'library'">
+      <path d="M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zm0 0v14" />
+    </template>
+    <template v-else-if="name === 'library-borrow' || name === 'library-return'">
+      <path d="M11 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M4 17h6" />
+      <path :d="name === 'library-borrow' ? 'M13 16h8m-3-3 3 3-3 3' : 'M21 16h-8m3-3-3 3 3 3'" />
+    </template>
+    <template v-else-if="name === 'library-records'">
+      <rect x="9" y="3" width="6" height="4" rx="1" />
+      <path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M8 11h8m-8 4h8" />
+    </template>
+    <template v-else-if="name === 'library-catalog'">
+      <path d="M3 20h18M4 20V7h4v13m2 0V4h4v16m3-1L15 7l4-1 2 12" />
+    </template>
     <template v-else-if="name === 'teachers' || name === 'profile'">
       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
       <circle cx="12" cy="7" r="4" />

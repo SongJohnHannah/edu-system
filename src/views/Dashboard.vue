@@ -25,16 +25,11 @@
           </div>
           <span>添加学生</span>
         </router-link>
-        <router-link to="/teachers" class="action-card" v-if="isAdmin">
-          <div class="action-icon teachers">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-              <circle cx="12" cy="7" r="4"/>
-              <line x1="12" y1="14" x2="12" y2="20"/>
-              <line x1="15" y1="17" x2="9" y2="17"/>
-            </svg>
+        <router-link to="/library" class="action-card" v-if="isAdmin">
+          <div class="action-icon library">
+            <NavIcon name="library" :size="28" />
           </div>
-          <span>添加教师</span>
+          <span>图书馆</span>
         </router-link>
         <router-link to="/courses" class="action-card">
           <div class="action-icon courses">
@@ -171,6 +166,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import NavIcon from '../components/NavIcon.vue'
 import { getStudents, getTeachers, getCourseOccurrences, getTrialBookings, getAllAttendance } from '../utils/storage'
 import { useToast } from '../composables/useToast.js'
 import { useAuthStore } from '../stores/auth.js'
@@ -372,7 +368,7 @@ function formatRemaining(student) {
   margin: 0 auto 12px;
 }
 
-.action-icon.attendance, .action-icon.students, .action-icon.teachers, .action-icon.courses {
+.action-icon.attendance, .action-icon.students, .action-icon.library, .action-icon.courses {
   background: var(--color-selected);
   color: var(--color-primary);
 }

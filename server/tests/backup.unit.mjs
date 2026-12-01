@@ -26,12 +26,12 @@ test('SQL backup parser keeps semicolons inside values and rejects DDL', async (
   await assert.rejects(() => importSQL('DROP TABLE students;'), /仅支持系统备份中的数据语句/)
 })
 
-test('incomplete version 5, 6 and 7 backups are rejected before connecting to the database', async () => {
+test('incomplete version 5 through 8 backups are rejected before connecting to the database', async () => {
   const original = pool.getConnection
   let connections = 0
   pool.getConnection = async () => { connections++; throw new Error('unexpected connection') }
   try {
-    for (const version of ['5', '6', '7']) {
+    for (const version of ['5', '6', '7', '8']) {
       await assert.rejects(() => importData({ version: `${version}.0`, data: { tables: { students: [] } } }), /新版备份文件不完整/)
       await assert.rejects(() => importSQL(`-- 嘉言思听教务系统 SQL 备份 v${version}\nDELETE FROM students;`), /新版 SQL 备份文件不完整/)
     }
@@ -52,7 +52,7 @@ test('older SQL backup clears only missing extension tables before restore', asy
   })
   try {
     await importSQL('DELETE FROM course_schedule_versions; DELETE FROM courses;')
-    for (const table of await migrationTables(file => !file.startsWith('001_'))) {
+    for (const table of await migrationTables(file => !file.startsWith('001_') && !file.startsWith('018_'))) {
       if (table !== 'course_schedule_versions') assert.ok(executed.includes(`DELETE FROM ${table}`), `${table} survived old SQL restore`)
     }
     assert.equal(executed.filter(sql => sql === 'DELETE FROM course_schedule_versions').length, 1)
@@ -73,7 +73,7 @@ test('older JSON backup clears missing extension tables in the same transaction'
   try {
     await importData({ version: '4.0', data: { tables: { courses: [], course_schedule_versions: [] } } })
     assert.equal(executed[0], 'BEGIN')
-    for (const table of await migrationTables(file => !file.startsWith('001_'))) {
+    for (const table of await migrationTables(file => !file.startsWith('001_') && !file.startsWith('018_'))) {
       if (table !== 'course_schedule_versions') assert.ok(executed.includes(`DELETE FROM ${table}`), `${table} survived old JSON restore`)
     }
     assert.equal(executed.filter(sql => sql === 'DELETE FROM course_schedule_versions').length, 1)

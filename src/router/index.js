@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { safeLoginReturn } from '../utils/libraryLogin.js'
 
 const routes = [
   {
@@ -53,6 +54,12 @@ const routes = [
     component: () => import('../views/TrialBookings.vue')
   },
   {
+    path: '/library/:section(borrow|return|records|catalog)?',
+    name: 'Library',
+    component: () => import('../views/Library.vue'),
+    meta: { standalone: true }
+  },
+  {
     path: '/teacher-stats',
     name: 'TeacherStats',
     component: () => import('../views/TeacherStats.vue')
@@ -83,11 +90,13 @@ router.beforeEach((to, from, next) => {
     !!(localStorage.getItem('access_token') || localStorage.getItem('refresh_token'))
 
   if (to.path === '/login') {
-    if (isAuthenticated) return next('/')
+    if (isAuthenticated) return next(safeLoginReturn(to.query.redirect))
     return next()
   }
 
   if (!isAuthenticated) {
+    const target = safeLoginReturn(to.fullPath)
+    if (target !== '/') return next({ path: '/login', query: { redirect: target } })
     return next('/login')
   }
 
