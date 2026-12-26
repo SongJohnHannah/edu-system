@@ -43,12 +43,13 @@
         <div class="student-list">
           <div class="list-header">
             <span>学生名单 · 已点 {{ courseStudents.length - pendingIds.length }}/{{ courseStudents.length }} 人</span>
-            <div class="list-actions" v-if="pendingIds.length">
+            <div class="list-actions" v-if="courseStudents.length">
               <label class="global-gift">
                 <input type="checkbox" v-model="allGift" />
                 全部使用集训课时（赠）
               </label>
               <div class="quick-actions">
+                <OfficeButton v-if="pendingIds.length && attendedIds.size" type="button" class="btn btn-text" @click="selectPending">只选未点</OfficeButton>
                 <OfficeButton type="button" class="btn btn-text" @click="selectAll">全选</OfficeButton>
                 <OfficeButton type="button" class="btn btn-text" @click="deselectAll">取消全选</OfficeButton>
               </div>
@@ -56,17 +57,21 @@
           </div>
           <div class="students">
             <label class="student-item" v-for="student in sortedCourseStudents" :key="student.id" :class="{ 'student-insufficient': isInsufficient(student) && checkedStudents.includes(student.id) }">
-              <input type="checkbox" :value="student.id" v-model="checkedStudents" :disabled="attendedIds.has(student.id)" />
+              <input type="checkbox" :value="student.id" v-model="checkedStudents" />
               <div class="student-info">
-                <span class="student-name">{{ student.name }}</span>
+                <div>
+                  <span class="student-name">{{ student.name }}</span>
+                  <small v-if="daySummary.students.has(student.id)" class="attended-label">
+                    {{ dayLabel }}已扣 {{ daySummary.students.get(student.id).hours }} 课时
+                  </small>
+                </div>
                 <span class="student-hours">
                   <span class="pool-value" :class="{ 'pool-active': !isGiftStudent(student.id), 'pool-negative': normalRemaining(student) < 0 }">正常 {{ formatPoolRemaining(normalRemaining(student)) }}</span>
                   <span class="pool-sep">·</span>
                   <span class="pool-value" :class="{ 'pool-active': isGiftStudent(student.id), 'gift-active': isGiftStudent(student.id), 'pool-negative': giftRemaining(student) < 0 }">赠 {{ formatPoolRemaining(giftRemaining(student)) }}</span>
                 </span>
               </div>
-              <span v-if="attendedIds.has(student.id)" class="attended-label">已点名</span>
-              <button v-else
+              <button
                 type="button"
                 class="gift-toggle"
                 :class="{ 'is-gift': isGiftStudent(student.id) }"
@@ -82,8 +87,8 @@
         </div>
 
         <p v-if="!courseStudents.length" role="status">该课次暂无可点名学生</p>
-        <p v-else-if="!pendingIds.length" role="status">本课次已全部点名。如需重新点名，请先在点名记录中撤销。</p>
-        <div v-else class="deduct-info">
+        <p v-else-if="!pendingIds.length" role="status">本课次已全部点名。再次勾选学生并确认后，将继续扣课。</p>
+        <div v-if="courseStudents.length" class="deduct-info">
           <span>将扣除 <strong>{{ selectedCourse.hoursPerClass ?? 1 }}</strong> 课时/人</span>
           <span>正常课时 <strong>{{ normalStudentCount }}</strong> 人 · <span class="gift-strong">集训课时（赠）{{ giftStudentCount }} 人</span></span>
           <span>共 <strong>{{ checkedStudents.length * (selectedCourse.hoursPerClass ?? 1) }}</strong> 课时</span>
@@ -104,6 +109,18 @@
             <p>出勤学生：<strong>{{ checkedStudents.length }}</strong> 人</p>
             <p>正常课时：<strong>{{ normalStudentCount }}</strong> 人　集训课时（赠）：<strong>{{ giftStudentCount }}</strong> 人</p>
           </div>
+          <div v-if="daySummary.count" class="confirm-warning repeat-warning" role="alert">
+            <p>本班{{ dayLabel }}已点名 {{ daySummary.count }} 次，学生合计已扣 {{ daySummary.hours }} 课时。</p>
+            <template v-if="repeatStudents.length">
+              <ul>
+                <li v-for="student in repeatStudents" :key="student.id">
+                  <strong>{{ student.name }}</strong> 已扣 {{ student.count }} 次，共 {{ student.hours }} 课时<span v-if="validAttendanceHours">，本次后共 {{ student.hours + attendanceHours }} 课时</span>
+                </li>
+              </ul>
+              <p>以上学生将再次扣课，是否确认继续点名？</p>
+            </template>
+            <p v-else>本次勾选的学生{{ dayLabel }}尚未在本班扣课。</p>
+          </div>
           <div class="attendance-hours">
             <label for="attendance-hours">本次扣除课时（每人）</label>
             <div class="hours-adjuster">
@@ -115,6 +132,10 @@
             <p v-if="!validAttendanceHours" class="hours-error" role="alert">课时须为 0.5 至 999.5 的半课时倍数</p>
             <p class="hours-total">共计：<strong>{{ validAttendanceHours ? checkedStudents.length * attendanceHours : '—' }}</strong> 课时</p>
           </div>
+          <TeacherHoursChoice v-if="sessions.length" v-model="teacherChoice" :repeats-student="repeatsStudent"
+            :teacher-name="selectedCourse?.teacherName || getTeacherName(selectedCourse?.teacherId)" :sessions="sessions"
+            :show-hours="isAdmin" :hours="validAttendanceHours ? teachingHours(attendanceHours) : null" :disabled="submitting" />
+          <p v-else-if="isAdmin && validAttendanceHours" class="hours-hint">本次教师自动记 {{ teachingHours(attendanceHours) }} 小时，每次授课最多记 2 小时。</p>
           <div class="confirm-warning" v-if="insufficientStudents.length > 0">
             <p>⚠️ 以下学生课时不足，扣除后余额将为负数：</p>
             <ul class="insufficient-list">
@@ -123,7 +144,7 @@
           </div>
           <div class="modal-actions">
             <OfficeButton class="btn btn-secondary" @click="showConfirmModal = false">取消</OfficeButton>
-            <OfficeButton class="btn btn-primary" @click="submitAttendance" :disabled="submitting || !validAttendanceHours">{{ submitting ? '提交中...' : '确认点名' }}</OfficeButton>
+            <OfficeButton class="btn btn-primary" @click="submitAttendance" :disabled="submitting || !validAttendanceHours || !teacherConfirmed">{{ submitting ? '提交中...' : repeatStudents.length ? '确认继续点名' : '确认点名' }}</OfficeButton>
           </div>
         </div>
       </OfficeModal>
@@ -205,6 +226,7 @@
               <div class="history-row">
                 <span class="history-students">{{ record.voidedAt ? '原出勤' : '出勤' }}: {{ (record.voidedAt ? record.originalStudentIds : record.studentIds).map(id => record.studentNamesSnapshot?.[id] || getStudentNames([id])).join('、') }}</span>
                 <span class="history-hours">{{ record.voidedAt ? '已撤销并还原' : `扣除 ${record.hoursDeducted ?? 1} 课时/人` }}</span>
+                <span v-if="isAdmin && !record.voidedAt && record.teacherSessionId" class="history-hours">{{ record.teacherSessionId === record.id ? '教师另记一次' : '合并到另记的授课' }}</span>
                 <span v-if="!record.voidedAt && (record.giftStudentIds || []).length" class="history-gift">含赠送 {{ record.giftStudentIds.length }} 人</span>
               </div>
             </div>
@@ -226,6 +248,8 @@ import { useToast } from '../composables/useToast'
 import { useAuthStore } from '../stores/auth.js'
 import { PRIMARY_SLOT } from '../../shared/occurrenceKey.js'
 import SearchSelect from '../components/SearchSelect.vue'
+import { attendanceSnapshot, summarizeAttendance, teacherSessions, teachingHours } from '../../shared/attendanceSummary.js'
+import TeacherHoursChoice from '../components/TeacherHoursChoice.vue'
 
 const toast = useToast()
 const auth = useAuthStore()
@@ -294,7 +318,36 @@ function closeMonthDropdown(e) {
 }
 
 const checkedStudents = ref([])
-const attendedIds = ref(new Set())
+const dayRecords = ref([])
+const daySummary = computed(() => summarizeAttendance(dayRecords.value))
+const dayLabel = computed(() => selectedDate.value === todayStr.value ? '今天' : selectedDate.value + ' 当天')
+const repeatStudents = computed(() => courseStudents.value
+  .filter(s => checkedStudents.value.includes(s.id) && daySummary.value.students.has(s.id))
+  .map(s => ({ id: s.id, name: s.name, ...daySummary.value.students.get(s.id) })))
+// 默认只勾选本课次未点过的学生，同一天的其他课次只用于展示累计扣课。
+const lessonRecords = computed(() => {
+  const course = selectedCourse.value
+  if (!course) return []
+  return dayRecords.value.filter(record =>
+    (record.scheduleSlot ?? PRIMARY_SLOT) === (course.scheduleSlot ?? PRIMARY_SLOT) &&
+    (!record.originalDate || record.originalDate === course.originalDate)
+  )
+})
+const attendedIds = computed(() => new Set(lessonRecords.value.flatMap(record => record.studentIds)))
+const sessions = computed(() => {
+  // 接口按点名时间倒序返回。按每次授课最早的有效记录排列，补点不会把旧授课挪到最前面。
+  const chronological = [...lessonRecords.value].reverse()
+  const details = new Map()
+  for (const record of chronological) {
+    const id = record.teacherSessionId ?? null
+    if (!details.has(id)) details.set(id, { time: record.createdAt?.split(' ')[1], names: [] })
+    const { names } = details.get(id)
+    for (const studentId of record.studentIds) {
+      names.push(record.studentNamesSnapshot?.[studentId] || getStudentNames([studentId]) || '未命名学生')
+    }
+  }
+  return teacherSessions(chronological).map(({ id, hours }) => ({ id, hours, ...details.get(id) }))
+})
 const rosterLoading = ref(false)
 const rosterError = ref(false)
 const checking = ref(false)
@@ -307,12 +360,15 @@ const giftStudentIds = ref([])
 const showConfirmModal = ref(false)
 const attendanceHours = ref(1)
 const attendanceHoursEdited = ref(false)
-const validAttendanceHours = computed(() => Number.isFinite(attendanceHours.value)
-  && attendanceHours.value >= 0.5 && attendanceHours.value <= 999.5 && attendanceHours.value % 0.5 === 0)
+const validHours = hours => Number.isFinite(hours) && hours >= 0.5 && hours <= 999.5 && hours % 0.5 === 0
+const validAttendanceHours = computed(() => validHours(attendanceHours.value))
+const teacherChoice = ref('')
+const repeatsStudent = computed(() => checkedStudents.value.some(id => attendedIds.value.has(id)))
+const teacherConfirmed = computed(() => !sessions.value.length || repeatsStudent.value || !!teacherChoice.value)
 
 const allGift = computed({
-  get: () => pendingIds.value.length > 0 && pendingIds.value.every(id => giftStudentIds.value.includes(id)),
-  set: value => { giftStudentIds.value = value ? [...pendingIds.value] : [] }
+  get: () => courseStudents.value.length > 0 && courseStudents.value.every(s => giftStudentIds.value.includes(s.id)),
+  set: value => { giftStudentIds.value = value ? courseStudents.value.map(s => s.id) : [] }
 })
 const normalStudentCount = computed(() => checkedStudents.value.filter(id => !giftStudentIds.value.includes(id)).length)
 const giftStudentCount = computed(() => checkedStudents.value.filter(id => giftStudentIds.value.includes(id)).length)
@@ -375,10 +431,8 @@ function isInsufficient(student) {
   return getRemainingHours(student) < (selectedCourse.value.hoursPerClass ?? 1)
 }
 
-async function readAttendedIds(course, date) {
-  const records = await getAllAttendance({ courseId: course.courseId, date,
-    originalDate: course.originalDate, scheduleSlot: course.scheduleSlot ?? PRIMARY_SLOT })
-  return new Set(records.flatMap(record => record.studentIds))
+async function readDayRecords(course, date) {
+  return getAllAttendance({ courseId: course.courseId, date })
 }
 
 // 确认前再核对一次，避免其他老师刚补点后按旧名单提交。
@@ -389,14 +443,9 @@ async function handleConfirmClick() {
   const requestId = rosterRequestId
   checking.value = true
   try {
-    const existing = await readAttendedIds(course, date)
+    const existing = await readDayRecords(course, date)
     if (requestId !== rosterRequestId || date !== selectedDate.value) return
-    attendedIds.value = existing
-    giftStudentIds.value = giftStudentIds.value.filter(id => !existing.has(id))
-    if (checkedStudents.value.some(id => existing.has(id))) {
-      checkedStudents.value = checkedStudents.value.filter(id => !existing.has(id))
-      return toast.warning('部分学生已点名，已更新名单，请重新核对')
-    }
+    dayRecords.value = existing
     if (!checkedStudents.value.length) return
   } catch (error) {
     if (requestId === rosterRequestId) toast.error(error.message || '点名记录检查失败')
@@ -406,6 +455,7 @@ async function handleConfirmClick() {
   }
   attendanceHours.value = Number(course.hoursPerClass ?? 1)
   attendanceHoursEdited.value = false
+  teacherChoice.value = ''
   showConfirmModal.value = true
 }
 
@@ -592,10 +642,10 @@ async function loadCourseStudents() {
   giftStudentIds.value = []
   if (!course) return
   try {
-    const existing = await readAttendedIds(course, selectedDate.value)
+    const existing = await readDayRecords(course, selectedDate.value)
     if (requestId !== rosterRequestId) return
-    attendedIds.value = existing
-    selectAll()
+    dayRecords.value = existing
+    selectPending()
   } catch {
     if (requestId === rosterRequestId) rosterError.value = true
   } finally {
@@ -604,6 +654,10 @@ async function loadCourseStudents() {
 }
 
 function selectAll() {
+  checkedStudents.value = courseStudents.value.map(s => s.id)
+}
+
+function selectPending() {
   checkedStudents.value = [...pendingIds.value]
 }
 
@@ -616,7 +670,7 @@ watch(submitting, busy => { if (!busy) refreshToday() })
 
 async function submitAttendance() {
   if (!selectedCourse.value || checkedStudents.value.length === 0) return
-  if (submitting.value) return
+  if (submitting.value || !teacherConfirmed.value) return
   if (!validAttendanceHours.value) return toast.error('课时须为 0.5 至 999.5 的半课时倍数')
   const hoursDeducted = attendanceHours.value
   const date = selectedDate.value
@@ -659,6 +713,10 @@ async function submitAttendance() {
       scheduleSlot: freshCourse.scheduleSlot ?? PRIMARY_SLOT,
       studentIds: attendedIds,
       giftStudentIds: attendedGiftIds,
+      confirmedBatches: attendanceSnapshot(dayRecords.value),
+      ...(repeatsStudent.value || teacherChoice.value === 'separate'
+        ? { teacherMode: 'separate' }
+        : { teacherMode: 'merge', teacherSessionId: teacherChoice.value.slice('merge:'.length) || null }),
       hoursDeducted,
       expectedHoursPerClass
     })
@@ -910,14 +968,23 @@ async function confirmDeleteStudents() {
   background: rgba(65, 120, 185, 0.1);
 }
 
-.student-item:has(input:disabled) {
-  cursor: default;
+.attended-label {
+  display: block;
+  color: #815618;
+  font-size: 12px;
 }
 
-.attended-label {
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  white-space: nowrap;
+.repeat-warning {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.repeat-warning ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 14px;
 }
 
 .student-item.student-insufficient {

@@ -3,6 +3,7 @@ import { generateId } from '../utils/helpers.js'
 import { formatDate, formatDateTime } from '../utils/dateFormat.js'
 import { listOccurrences, acquireScheduleLock, closeScheduleConnection } from './scheduleService.js'
 import { PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { attendanceSnapshot } from '../../../shared/attendanceSummary.js'
 import { readScheduleSlot } from '../utils/scheduleSlot.js'
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
@@ -32,6 +33,7 @@ function formatAttendance(row) {
     studentIds: idsOf(row.student_ids), giftStudentIds: idsOf(row.gift_student_ids), hoursDeducted: Number(row.hours_deducted),
     originalStudentIds: idsOf(row.original_student_ids || row.student_ids),
     recordedBy: row.recorded_by, teachingTeacherId: row.teaching_teacher_id || null, isTest: !!row.is_test,
+    teacherSessionId: row.teacher_session_id ?? null,
     courseName: row.course_name_snapshot || '', teacherName: row.teacher_name_snapshot || '',
     studentNamesSnapshot: typeof row.student_names_snapshot === 'string'
       ? JSON.parse(row.student_names_snapshot) : (row.student_names_snapshot || {}),
@@ -109,24 +111,53 @@ export async function create(data, teacherScope, user) {
     if (data.studentIds.some(id => !occurrence.studentIds.includes(id))) fail('点名名单只能包含正式课程学生')
     const [studentRows] = await conn.execute(`SELECT id, name FROM students WHERE id IN (${data.studentIds.map(() => '?').join(',')})`, data.studentIds)
     const studentNames = Object.fromEntries(studentRows.map(row => [row.id, row.name]))
-    // 分批点名只检查各批次仍有效的学生。部分撤销后 original_student_ids 仍保留原名单。
-    const [batches] = await conn.execute(`SELECT student_ids FROM attendance WHERE course_id = ? AND date = ? AND additional_schedule_id = ?
-      AND (original_date = ? OR original_date IS NULL) AND voided_at IS NULL FOR UPDATE`,
-    [data.courseId, data.date, scheduleSlot, occurrence.originalDate])
-    const attended = new Set(batches.flatMap(row => idsOf(row.student_ids)))
-    if (data.studentIds.some(id => attended.has(id))) {
-      fail('所选学生中有人在该课次已经点名，如需重新点名，请先在点名记录中撤销', 409)
+    // 在锁内复核弹窗所依据的当日记录。即使重复发送已确认的请求，也不会连续扣两次。
+    const [batches] = await conn.execute(`SELECT id, student_ids, hours_deducted, original_date, additional_schedule_id, teacher_session_id
+      FROM attendance WHERE course_id = ? AND date = ? AND voided_at IS NULL FOR UPDATE`,
+    [data.courseId, data.date])
+    const sameLesson = batches.filter(row => row.additional_schedule_id === scheduleSlot &&
+      (!row.original_date || formatDate(row.original_date) === occurrence.originalDate))
+    const repeatsStudent = sameLesson.some(row => idsOf(row.student_ids).some(id => data.studentIds.includes(id)))
+    if (data.confirmedBatches !== undefined) {
+      const current = attendanceSnapshot(batches.map(row => ({
+        id: row.id, studentIds: idsOf(row.student_ids), hoursDeducted: row.hours_deducted
+      })))
+      if (JSON.stringify(data.confirmedBatches) !== JSON.stringify(current)) {
+        fail('本班当天的点名记录已变化，本次未扣课。请核对最新课时后重新确认', 409)
+      }
+    } else if (repeatsStudent) {
+      // 兼容未携带确认信息的旧客户端，保留原有分批补点及独立课次行为。
+      fail('所选学生在该课次已经点名，请核对当天已扣课时后确认继续点名', 409)
     }
     const id = generateId()
+    let teacherSessionId = null
+    // 同一学生再次出勤代表又上了一次课。一批多人重复也只新增一次授课。
+    if (repeatsStudent || data.teacherMode === 'separate') {
+      if (!sameLesson.length || !data.confirmedBatches) fail('该课次暂无已确认的授课记录，请重新核对', 409)
+      teacherSessionId = id
+    } else {
+      if (data.teacherMode !== undefined && data.teacherMode !== 'merge') fail('教师课时计算方式无效')
+      if (sameLesson.length && data.confirmedBatches !== undefined && data.teacherMode !== 'merge') {
+        fail('请选择是否为老师另记一次授课')
+      }
+      if (sameLesson.length) {
+        // 原记录全部撤销后，仍可以补点到已有的另计授课中。
+        teacherSessionId = data.teacherSessionId ?? null
+        if (!sameLesson.some(row => (row.teacher_session_id ?? null) === teacherSessionId)) {
+          fail('要合并的授课记录已变化，请重新确认', 409)
+        }
+      }
+    }
     await conn.execute(
       `INSERT INTO attendance (id, course_id, date, original_date, additional_schedule_id, student_ids, gift_student_ids,
        hours_deducted, recorded_by, is_test, course_name_snapshot, teacher_name_snapshot, student_names_snapshot,
-       original_student_ids, start_time_snapshot, end_time_snapshot, teaching_teacher_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       original_student_ids, start_time_snapshot, end_time_snapshot, teaching_teacher_id, teacher_session_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id, data.courseId, data.date, occurrence.originalDate, scheduleSlot, JSON.stringify(data.studentIds),
         JSON.stringify(giftStudentIds), hours, teacherScope || null,
        (data.isTest || courseRows[0].is_test) ? 1 : 0, occurrence.name, occurrence.teacherName,
-       JSON.stringify(studentNames), JSON.stringify(data.studentIds), occurrence.startTime, occurrence.endTime, occurrence.teacherId]
+       JSON.stringify(studentNames), JSON.stringify(data.studentIds), occurrence.startTime, occurrence.endTime, occurrence.teacherId,
+       teacherSessionId]
     )
     for (const studentId of data.studentIds) {
       const isGift = giftSet.has(studentId)

@@ -213,7 +213,8 @@ try {
   await form.getByRole('button', { name: /确认点名/ }).click()
   await hours.waitFor({ state: 'visible' })
   assert.equal(await hours.inputValue(), '1.5')
-  await confirm.getByRole('button', { name: '确认点名' }).click()
+  await expect(confirm.locator('.repeat-warning')).toContainText('学生合计已扣 3 课时')
+  await confirm.getByRole('button', { name: '确认继续点名' }).click()
   await page.locator('.history-item').getByText(`${date} ${secondStart}—${secondEnd}`, { exact: true }).waitFor()
   const [both] = await pool.execute(`SELECT additional_schedule_id, hours_deducted, student_ids FROM attendance
     WHERE course_id = 'course-1' AND date = ? AND voided_at IS NULL ORDER BY additional_schedule_id`, [date])

@@ -110,6 +110,11 @@ try {
       await form.getByRole('button', { name: /确认点名/ }).click()
       const confirm = page.locator('.modal').filter({ has: page.getByRole('heading', { name: '确认点名' }) })
       await confirm.getByText('以下学生课时不足').waitFor({ state: 'visible' })
+      async function checkTeacherHours(text) {
+        if (role === 'admin') await confirm.getByText(text).waitFor()
+        else if (await confirm.getByText(/小时/).count()) throw new Error('教师点名时出现授课时长')
+      }
+      await checkTeacherHours('本次教师自动记 1.5 小时')
       if (width === 320) {
         const box = await confirm.boundingBox()
         if (!box || box.x < 0 || box.x + box.width > width ||
@@ -141,9 +146,25 @@ try {
       }
       if (await form.getByRole('button', { name: /确认点名/ }).isEnabled()) throw new Error(`${width}px ${role} 点名成功后仍默认选中学生`)
       await form.getByText('本课次已全部点名').waitFor({ state: 'visible' })
-      if (await form.locator('.student-item input:disabled').count() !== 2) throw new Error('已点名学生仍能勾选')
-      if (await form.getByRole('button', { name: '全选', exact: true }).count()) throw new Error('全班已点仍能全选')
-      if (writes.length !== 1) throw new Error(`${width}px ${role} 重复点名仍发送写请求`)
+      await form.getByRole('button', { name: '全选', exact: true }).click()
+      if (await form.locator('.student-item input:checked').count() !== 2) throw new Error('已点名学生无法重新勾选')
+      await form.getByRole('button', { name: /确认点名/ }).click()
+      const warning = confirm.locator('.repeat-warning')
+      await warning.getByText('本班今天已点名 1 次，学生合计已扣 3 课时。').waitFor()
+      await confirm.getByRole('spinbutton').fill('2')
+      if (await warning.locator('li').filter({ hasText: '已扣 1 次，共 1.5 课时，本次后共 3.5 课时' }).count() !== 2) {
+        throw new Error('重复点名未显示每人已扣课时与确认后累计课时')
+      }
+      const again = confirm.getByRole('button', { name: '确认继续点名' })
+      if (await confirm.getByRole('radio').count()) throw new Error('同一学生重复点名不应再手动选择授课次数')
+      await confirm.getByText('自动另记一次授课').waitFor()
+      await checkTeacherHours('新增 2 小时，共 2 次、3.5 小时')
+      await confirm.getByRole('spinbutton').fill('4')
+      await checkTeacherHours('新增 2 小时，共 2 次、3.5 小时')
+      if (!await again.isEnabled()) throw new Error('自动另计授课后无法提交')
+      if (await confirm.evaluate(element => element.scrollWidth > element.clientWidth + 2)) throw new Error('重复点名提示溢出')
+      await confirm.getByRole('button', { name: '取消' }).click()
+      if (writes.length !== 1) throw new Error(`${width}px ${role} 取消重复点名仍发送写请求`)
       students[0].name = '改名学生甲'
       await page.reload()
       await page.locator('.history-item').getByText('出勤: 学生甲、学生乙').waitFor({ state: 'visible' })
@@ -175,7 +196,7 @@ try {
       await context.close()
     }
   }
-  console.log('点名三端两角色：确认、课时预警、重复拦截、部分/全部撤销及历史显示通过')
+  console.log('点名三端两角色：确认、课时预警、重复扣课提示与取消、部分/全部撤销及历史显示通过')
 } finally {
   await browser.close()
 }

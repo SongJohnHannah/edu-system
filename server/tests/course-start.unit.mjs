@@ -4,6 +4,7 @@ import pool from '../src/config/database.js'
 import * as courses from '../src/services/courseService.js'
 import * as attendance from '../src/services/attendanceService.js'
 import { listOccurrences } from '../src/services/scheduleService.js'
+import { attendanceSnapshot, summarizeAttendance, teacherSessions } from '../../shared/attendanceSummary.js'
 
 function storage(t, hour, minute = 0) {
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 9, hour, minute) })
@@ -30,15 +31,14 @@ function storage(t, hour, minute = 0) {
       if (sql.startsWith('SELECT * FROM courses WHERE id') || sql.startsWith('SELECT archived_at, is_test FROM courses')) {
         return [data.courses.filter(course => course.id === params[0])]
       }
-      if (sql.startsWith('SELECT student_ids FROM attendance')) {
+      if (sql.startsWith('SELECT id, student_ids, hours_deducted')) {
         assert.match(sql, /voided_at IS NULL FOR UPDATE/)
-        return [data.attendance.filter(row => !row.voided_at && row.course_id === params[0] && row.date === params[1]
-          && row.additional_schedule_id === params[2] && (row.original_date === params[3] || row.original_date === null))]
+        return [data.attendance.filter(row => !row.voided_at && row.course_id === params[0] && row.date === params[1])]
       }
       if (sql.startsWith('INSERT INTO attendance')) {
         const columns = ['id', 'course_id', 'date', 'original_date', 'additional_schedule_id', 'student_ids', 'gift_student_ids',
           'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot',
-          'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id']
+          'original_student_ids', 'start_time_snapshot', 'end_time_snapshot', 'teaching_teacher_id', 'teacher_session_id']
         data.attendance.push({ ...Object.fromEntries(columns.map((key, index) => [key, params[index]])), created_at: new Date() })
         return [{ affectedRows: 1 }]
       }
@@ -100,7 +100,7 @@ test('attendance accepts a custom deduction without changing the course default'
   }
 })
 
-test('only remaining students may join a later batch, including after partial reversal', async t => {
+test('without repeat confirmation only uncharged or reversed students can join another batch', async t => {
   const { data } = storage(t, 16)
   const course = await courses.create(input)
   data.courses[0].student_ids = JSON.stringify(['s1', 's2', 's3', 's4', 's5'])
@@ -117,6 +117,68 @@ test('only remaining students may join a later batch, including after partial re
   data.attendance[0].student_ids = ['s2', 's3']
   await mark(['s1'], 2)
   await assert.rejects(mark(['s1'], 2), { status: 409 })
+})
+
+test('repeat confirmation matches the latest deductions, including partial reversals and mixed selections', async t => {
+  const { data } = storage(t, 16)
+  const course = await courses.create(input)
+  data.courses[0].student_ids = '["s1","s2","s3"]'
+  const mark = (studentIds, hoursDeducted, confirmedBatches, options = { teacherMode: 'merge' }) => attendance.create({
+    courseId: course.id, date: '2026-10-09', studentIds, hoursDeducted, confirmedBatches, ...options
+  }, 't1', { username: 'teacher1' })
+  const first = await mark(['s1', 's2'], 2, [])
+  await assert.rejects(mark(['s1'], 4, []), { status: 409 })
+  const previous = attendanceSnapshot([first])
+  await assert.rejects(mark(['s3'], 4, previous, {}), /请选择是否/)
+  await assert.rejects(mark(['s3'], 4, previous, { teacherMode: 'merge', teacherSessionId: 'missing' }), { status: 409 })
+  const second = await mark(['s1', 's3'], 4, previous)
+  assert.equal(second.teacherSessionId, second.id, '混合名单含重复学生时不能合并授课')
+  await assert.rejects(mark(['s1', 's3'], 4, previous), { status: 409 })
+  const summary = summarizeAttendance([first, second])
+  assert.equal(summary.hours, 12)
+  assert.deepEqual(summary.students.get('s1'), { count: 2, hours: 6 })
+  assert.deepEqual(summary.students.get('s2'), { count: 1, hours: 2 })
+  assert.deepEqual(summary.students.get('s3'), { count: 1, hours: 4 })
+  data.attendance[0].student_ids = '["s1"]'
+  await assert.rejects(mark(['s1'], 0.5, attendanceSnapshot([first, second])), { status: 409 })
+  assert.equal(data.records.length, 4)
+  const updated = [{ ...first, studentIds: ['s1'] }, second]
+  const third = await mark(['s1'], 0.5, attendanceSnapshot(updated), {})
+  assert.equal(third.teacherSessionId, third.id)
+  const current = summarizeAttendance([...updated, third])
+  assert.deepEqual(current.students.get('s1'), { count: 3, hours: 6.5 })
+  assert.equal(current.hours, 10.5)
+  const extra = await mark(['s1'], 3, attendanceSnapshot([...updated, third]), { teacherMode: 'separate' })
+  assert.equal(extra.teacherSessionId, extra.id)
+  assert.equal(extra.hoursDeducted, 3)
+})
+
+test('after A attends twice, the first attendance for B can join either session or start a third', async t => {
+  for (const target of ['first', 'second', 'separate']) {
+    await t.test(target, async child => {
+      const { data } = storage(child, 16)
+      const course = await courses.create(input)
+      data.courses[0].student_ids = '["s1","s2"]'
+      const records = []
+      const mark = async (studentId, options = {}) => {
+        const record = await attendance.create({
+          courseId: course.id, date: '2026-10-09', studentIds: [studentId], hoursDeducted: 2,
+          confirmedBatches: attendanceSnapshot(records), ...options
+        }, 't1', { username: 'teacher1' })
+        records.push(record)
+        return record
+      }
+      await mark('s1')
+      const second = await mark('s1')
+      assert.equal(second.teacherSessionId, second.id)
+      await assert.rejects(mark('s2'), /请选择是否/)
+      const third = await mark('s2', target === 'separate' ? { teacherMode: 'separate' }
+        : { teacherMode: 'merge', teacherSessionId: target === 'second' ? second.id : null })
+      assert.equal(third.teacherSessionId, target === 'separate' ? third.id : target === 'second' ? second.id : null)
+      assert.deepEqual(teacherSessions(records).map(s => s.hours), target === 'separate' ? [2, 2, 2] : [2, 2])
+      assert.equal(data.usedHours, 6)
+    })
+  }
 })
 
 test('attendance rejects invalid custom hours before accessing the database', async t => {

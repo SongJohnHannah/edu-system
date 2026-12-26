@@ -50,7 +50,10 @@ try {
       await page.locator('.toast.error').waitFor({ state: 'hidden', timeout: 1500 })
       if (await rows.count() !== 2 || !await rows.first().getByText('林老师').isVisible()) throw new Error(`${width}px ${role} 教师明细错误`)
       const summary = await page.locator('.stats-grid .stat-value').allTextContents()
-      if (summary.map(text => text.trim()).join(',') !== '2 / 2,3,4.5') throw new Error(`${width}px ${role} 汇总错误：${summary}`)
+      const expected = role === 'admin' ? '2 / 2,3,4.5' : '2 / 2,3'
+      if (summary.map(text => text.trim()).join(',') !== expected) throw new Error(`${width}px ${role} 汇总错误：${summary}`)
+      if (await rows.locator('.hours-cell').count() !== (role === 'admin' ? 2 : 0)) throw new Error('教师时长明细权限错误')
+      if (role === 'teacher' && await page.getByText(/授课时长|小时/).count()) throw new Error('教师端出现授课时长')
       const tuesday = page.locator('.bar-item').nth(1)
       if (!await tuesday.getByText('2 课次').isVisible()) throw new Error(`${width}px ${role} 星期分布错误`)
       if (role === 'teacher') {
@@ -58,6 +61,7 @@ try {
         await page.getByText('1 课次').waitFor({ state: 'visible' })
         if (await rows.count() !== 1 || !await rows.first().getByText('林老师').isVisible()) throw new Error(`${width}px 我的统计未按教师过滤`)
         if (!requests.slice(-3).every(request => request.scope === 'mine')) throw new Error(`${width}px 我的范围未送达三个统计接口`)
+        if (await page.getByText(/授课时长|小时/).count()) throw new Error('我的统计出现授课时长')
       } else if (await page.getByRole('button', { name: '我的统计' }).count()) throw new Error(`${width}px 管理员出现无效的我的统计入口`)
 
       await page.getByRole('button', { name: '自定义' }).click()

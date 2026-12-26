@@ -31,9 +31,9 @@ try {
       else if (url.pathname.endsWith('/courses')) result = [{ id: 'c1', name: '阅读课', teacherId: 't1', archivedAt: null }]
       else if (url.pathname.endsWith('/courses/occurrences')) result = occurrences
       else if (url.pathname.endsWith('/attendance') && request.method() === 'GET') {
-        if (url.searchParams.has('originalDate')) lookups.push(Object.fromEntries(url.searchParams))
-        const original = url.searchParams.get('originalDate')
-        result = { data: savedRecord && (!original || savedRecord.originalDate === original) ? [savedRecord] : [], hasMore: false }
+        if (url.searchParams.has('date')) lookups.push(Object.fromEntries(url.searchParams))
+        const first = { id: 'morning', courseId: 'c1', date, originalDate: date, studentIds: ['s1'], hoursDeducted: 2 }
+        result = { data: savedRecord ? [savedRecord, first] : [first], hasMore: false }
       } else if (url.pathname.endsWith('/attendance') && request.method() === 'POST') {
         submitted = request.postDataJSON()
         savedRecord = { id: 'a1', ...submitted, courseName: '阅读课', teacherName: '林老师', startTime: '11:00', endTime: '12:00',
@@ -62,10 +62,13 @@ try {
       if (!await form.getByText(`${date} 11:00—12:00`).isVisible()) throw new Error(`${width}px 课次时间未显示`)
       await form.getByRole('button', { name: /确认点名/ }).click()
       const confirm = page.locator('.modal').filter({ has: page.getByRole('heading', { name: '确认点名' }) })
+      await confirm.getByText('本班今天已点名 1 次，学生合计已扣 2 课时。').waitFor()
+      await confirm.getByText('本次勾选的学生今天尚未在本班扣课。').waitFor()
       await confirm.getByRole('button', { name: '确认点名' }).click()
       await page.locator('.history-item').getByText('11:00—12:00').waitFor({ state: 'visible' })
       await form.getByText('本课次已全部点名').waitFor()
-      if (!lookups.length || lookups.some(query => query.courseId !== 'c1' || query.originalDate !== movedOriginal || query.scheduleSlot !== '1') ||
+      if (!lookups.length || lookups.some(query => query.courseId !== 'c1' || query.date !== date || query.originalDate || query.scheduleSlot) ||
+          JSON.stringify(submitted.confirmedBatches) !== JSON.stringify([['morning', 1, 2]]) ||
           submitted?.courseId !== 'c1' || submitted.originalDate !== movedOriginal || submitted.studentIds.join() !== 's2') {
         throw new Error(`${width}px 点名未关联第二节实际课次`)
       }

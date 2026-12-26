@@ -1,6 +1,7 @@
 import { listOccurrences, iso, addDays, weekStartOf } from './scheduleService.js'
 import pool from '../config/database.js'
 import { attendanceOccurrenceKey, occurrenceKey, PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { teacherSessions } from '../../../shared/attendanceSummary.js'
 
 function validateRange(start, end) {
   const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && iso(new Date(`${value}T12:00:00`)) === value
@@ -12,7 +13,8 @@ function validateRange(start, end) {
 async function attendanceByTeacher(start, end) {
   validateRange(start, end)
   const [attendance] = await pool.execute(`
-    SELECT course_id, date, original_date, additional_schedule_id, hours_deducted, recorded_by, teaching_teacher_id
+    SELECT course_id, date, original_date, additional_schedule_id, hours_deducted, recorded_by, teaching_teacher_id,
+           teacher_session_id
     FROM attendance WHERE date BETWEEN ? AND ? AND voided_at IS NULL
   `, [start, end])
   if (!attendance.length) return new Map()
@@ -29,19 +31,14 @@ async function attendanceByTeacher(start, end) {
     }
   }
 
-  const lessons = new Map()
-  for (const row of attendance) {
-    const key = attendanceOccurrenceKey({
-      courseId: row.course_id, date: iso(row.date), originalDate: row.original_date && iso(row.original_date),
-      scheduleSlot: row.additional_schedule_id
-    })
-    // 补点不增加授课次数。各批扣课不同时，按仍有效的最短课时计算教师工作量。
-    const previous = lessons.get(key)
-    if (!previous || Number(row.hours_deducted ?? 1) < Number(previous.hours_deducted ?? 1)) lessons.set(key, row)
-  }
+  const lessons = teacherSessions(attendance.map(row => ({
+    row, courseId: row.course_id, date: iso(row.date), originalDate: row.original_date && iso(row.original_date),
+    scheduleSlot: row.additional_schedule_id, teacherSessionId: row.teacher_session_id,
+    hoursDeducted: row.hours_deducted
+  })), attendanceOccurrenceKey)
 
   const totals = new Map()
-  for (const row of lessons.values()) {
+  for (const { record: { row }, hours } of lessons) {
     const teacherId = row.teaching_teacher_id || (row.original_date
       ? occurrenceTeachers.get(occurrenceKey(row.course_id, iso(row.original_date), row.additional_schedule_id)) || row.recorded_by
       : legacyDateTeachers.get(`${row.course_id}:${iso(row.date)}`) || row.recorded_by)
@@ -50,7 +47,7 @@ async function attendanceByTeacher(start, end) {
     current.attendanceCount++
     // Attendance saves the class hours at roll call. Each valid class counts once,
     // independently of student deductions and later course/roster changes.
-    current.consumedHours = Math.round((current.consumedHours + Number(row.hours_deducted ?? 1)) * 100) / 100
+    current.consumedHours = Math.round((current.consumedHours + hours) * 100) / 100
     totals.set(teacherId, current)
   }
   return totals

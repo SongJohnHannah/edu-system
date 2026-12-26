@@ -62,11 +62,11 @@
         </div>
         <div class="stat-info">
           <span class="stat-value">{{ overallStats.totalAttendance }}</span>
-          <span class="stat-label">点名次数</span>
+          <span class="stat-label">授课次数</span>
         </div>
       </div>
 
-      <div class="stat-card">
+      <div v-if="auth.isAdmin" class="stat-card">
         <div class="stat-icon hours">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="10"/>
@@ -75,7 +75,7 @@
         </div>
         <div class="stat-info">
           <span class="stat-value">{{ overallStats.totalConsumedHours }}</span>
-          <span class="stat-label">教师授课课时</span>
+          <span class="stat-label">教师授课时长（小时）</span>
         </div>
       </div>
     </div>
@@ -83,7 +83,7 @@
     <!-- 教师工作量列表 -->
     <div class="section">
       <h2 class="section-title">教师工作量明细</h2>
-      <p class="stats-explanation">同一课次分批点名只计一次，授课课时按未撤销学生中扣课最少的那一批计算，不乘学生人数。临时代课计入实际授课老师。名下课程和学生按当前课程归属统计。</p>
+      <p class="stats-explanation"><template v-if="auth.isAdmin">学生扣 2 课时及以上，老师记 2 小时。低于 2 课时按扣课数计时。合并点名取有效批次中最少的课时，选择“另记一次”则单独计算。</template>临时代课计入实际授课老师。名下课程和学生按当前课程归属统计。</p>
       <div class="table-container">
         <OfficeTable class="table">
           <thead>
@@ -92,8 +92,8 @@
               <th>教授科目</th>
               <th>名下课程数</th>
               <th>名下学生数</th>
-              <th>点名次数</th>
-              <th>授课课时</th>
+              <th>授课次数</th>
+              <th v-if="auth.isAdmin">授课时长</th>
             </tr>
           </thead>
           <tbody>
@@ -109,7 +109,7 @@
               <td>{{ stat.courseCount }} 门</td>
               <td>{{ stat.studentCount }} 人</td>
               <td>{{ stat.attendanceCount }} 次</td>
-              <td class="hours-cell">{{ stat.consumedHours }} 课时</td>
+              <td v-if="auth.isAdmin" class="hours-cell">{{ stat.consumedHours }} 小时</td>
             </tr>
           </tbody>
         </OfficeTable>
@@ -382,7 +382,7 @@ onUnmounted(() => {
 /* 统计卡片 */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 20px;
   margin-bottom: 32px;
 }
