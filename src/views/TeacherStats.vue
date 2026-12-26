@@ -83,7 +83,7 @@
     <!-- 教师工作量列表 -->
     <div class="section">
       <h2 class="section-title">教师工作量明细</h2>
-      <p class="stats-explanation">授课课时按本期有效点名记录累加，每次计算该课次课时，不乘学生人数；临时代课计入实际授课老师。名下课程和学生按当前课程归属统计。</p>
+      <p class="stats-explanation">同一课次分批点名只计一次，授课课时按未撤销学生中扣课最少的那一批计算，不乘学生人数。临时代课计入实际授课老师。名下课程和学生按当前课程归属统计。</p>
       <div class="table-container">
         <OfficeTable class="table">
           <thead>

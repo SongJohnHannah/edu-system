@@ -13,7 +13,7 @@
         <OfficeDatePicker v-model="selectedDate" class="input" aria-label="点名日期" @change="loadOccurrencesForDate" />
         <SearchSelect v-if="!dayLoading && filteredCourses.length" v-model="selectedCourseId"
           :options="filteredCourses.map(c => ({ value: c.id, label: `${c.startTime}—${c.endTime} · ${c.name}`, meta: getTeacherName(c.teacherId) }))"
-          placeholder="搜索或选择课程" @update:modelValue="loadCourseStudents" />
+          placeholder="搜索或选择课程" />
       </div>
     </div>
     <div class="tip" v-if="dataLoading"><p>正在加载点名数据…</p></div>
@@ -34,10 +34,16 @@
           <span class="date">{{ selectedDate }} {{ selectedCourse.startTime }}—{{ selectedCourse.endTime }}</span>
         </div>
 
+        <p v-if="rosterLoading" role="status">正在核对点名名单…</p>
+        <div v-else-if="rosterError" role="alert">
+          点名名单加载失败
+          <OfficeButton class="btn btn-secondary" @click="loadCourseStudents">重试</OfficeButton>
+        </div>
+        <template v-else>
         <div class="student-list">
           <div class="list-header">
-            <span>学生名单</span>
-            <div class="list-actions">
+            <span>学生名单 · 已点 {{ courseStudents.length - pendingIds.length }}/{{ courseStudents.length }} 人</span>
+            <div class="list-actions" v-if="pendingIds.length">
               <label class="global-gift">
                 <input type="checkbox" v-model="allGift" />
                 全部使用集训课时（赠）
@@ -50,7 +56,7 @@
           </div>
           <div class="students">
             <label class="student-item" v-for="student in sortedCourseStudents" :key="student.id" :class="{ 'student-insufficient': isInsufficient(student) && checkedStudents.includes(student.id) }">
-              <input type="checkbox" :value="student.id" v-model="checkedStudents" />
+              <input type="checkbox" :value="student.id" v-model="checkedStudents" :disabled="attendedIds.has(student.id)" />
               <div class="student-info">
                 <span class="student-name">{{ student.name }}</span>
                 <span class="student-hours">
@@ -59,7 +65,8 @@
                   <span class="pool-value" :class="{ 'pool-active': isGiftStudent(student.id), 'gift-active': isGiftStudent(student.id), 'pool-negative': giftRemaining(student) < 0 }">赠 {{ formatPoolRemaining(giftRemaining(student)) }}</span>
                 </span>
               </div>
-              <button
+              <span v-if="attendedIds.has(student.id)" class="attended-label">已点名</span>
+              <button v-else
                 type="button"
                 class="gift-toggle"
                 :class="{ 'is-gift': isGiftStudent(student.id) }"
@@ -74,15 +81,18 @@
           </div>
         </div>
 
-        <div class="deduct-info">
+        <p v-if="!courseStudents.length" role="status">该课次暂无可点名学生</p>
+        <p v-else-if="!pendingIds.length" role="status">本课次已全部点名。如需重新点名，请先在点名记录中撤销。</p>
+        <div v-else class="deduct-info">
           <span>将扣除 <strong>{{ selectedCourse.hoursPerClass ?? 1 }}</strong> 课时/人</span>
           <span>正常课时 <strong>{{ normalStudentCount }}</strong> 人 · <span class="gift-strong">集训课时（赠）{{ giftStudentCount }} 人</span></span>
           <span>共 <strong>{{ checkedStudents.length * (selectedCourse.hoursPerClass ?? 1) }}</strong> 课时</span>
         </div>
 
-        <OfficeButton class="btn btn-primary btn-lg" @click="handleConfirmClick" :disabled="checkedStudents.length === 0">
+        <OfficeButton class="btn btn-primary btn-lg" @click="handleConfirmClick" :disabled="submitting || checking || checkedStudents.length === 0">
           确认点名 ({{ checkedStudents.length }} 人)
         </OfficeButton>
+        </template>
       </div>
 
       <!-- 点名确认弹框 -->
@@ -211,7 +221,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { getCourses, getCourseOccurrences, getStudents, getTeachers, getAttendancePage, addAttendance, removeStudentsFromRecord } from '../utils/storage'
+import { getCourses, getCourseOccurrences, getStudents, getTeachers, getAttendancePage, getAllAttendance, addAttendance, removeStudentsFromRecord } from '../utils/storage'
 import { useToast } from '../composables/useToast'
 import { useAuthStore } from '../stores/auth.js'
 import { PRIMARY_SLOT } from '../../shared/occurrenceKey.js'
@@ -284,7 +294,15 @@ function closeMonthDropdown(e) {
 }
 
 const checkedStudents = ref([])
-const courseStudents = ref([])
+const attendedIds = ref(new Set())
+const rosterLoading = ref(false)
+const rosterError = ref(false)
+const checking = ref(false)
+let rosterRequestId = 0
+const courseStudents = computed(() => (selectedCourse.value?.studentIds || [])
+  .map(id => students.value.find(s => s.id === id))
+  .filter(s => s?.status === 'active'))
+const pendingIds = computed(() => courseStudents.value.map(s => s.id).filter(id => !attendedIds.value.has(id)))
 const giftStudentIds = ref([])
 const showConfirmModal = ref(false)
 const attendanceHours = ref(1)
@@ -293,8 +311,8 @@ const validAttendanceHours = computed(() => Number.isFinite(attendanceHours.valu
   && attendanceHours.value >= 0.5 && attendanceHours.value <= 999.5 && attendanceHours.value % 0.5 === 0)
 
 const allGift = computed({
-  get: () => courseStudents.value.length > 0 && courseStudents.value.every(s => giftStudentIds.value.includes(s.id)),
-  set: value => { giftStudentIds.value = value ? courseStudents.value.map(s => s.id) : [] }
+  get: () => pendingIds.value.length > 0 && pendingIds.value.every(id => giftStudentIds.value.includes(id)),
+  set: value => { giftStudentIds.value = value ? [...pendingIds.value] : [] }
 })
 const normalStudentCount = computed(() => checkedStudents.value.filter(id => !giftStudentIds.value.includes(id)).length)
 const giftStudentCount = computed(() => checkedStudents.value.filter(id => giftStudentIds.value.includes(id)).length)
@@ -357,19 +375,34 @@ function isInsufficient(student) {
   return getRemainingHours(student) < (selectedCourse.value.hoursPerClass ?? 1)
 }
 
-// 点击确认点名按钮
+async function readAttendedIds(course, date) {
+  const records = await getAllAttendance({ courseId: course.courseId, date,
+    originalDate: course.originalDate, scheduleSlot: course.scheduleSlot ?? PRIMARY_SLOT })
+  return new Set(records.flatMap(record => record.studentIds))
+}
+
+// 确认前再核对一次，避免其他老师刚补点后按旧名单提交。
 async function handleConfirmClick() {
   const course = selectedCourse.value
   const date = selectedDate.value
-  if (!course || dayLoading.value) return
+  if (!course || dayLoading.value || checking.value || !checkedStudents.value.length) return
+  const requestId = rosterRequestId
+  checking.value = true
   try {
-    const existing = await getAttendancePage({ limit: 1, courseId: course.courseId, date,
-      originalDate: course.originalDate, scheduleSlot: course.scheduleSlot })
-    if (date !== selectedDate.value || selectedCourse.value?.id !== course.id) return
-    if (existing.data?.length) return toast.error('该课次已经点名，请到点名记录中查看或撤销')
+    const existing = await readAttendedIds(course, date)
+    if (requestId !== rosterRequestId || date !== selectedDate.value) return
+    attendedIds.value = existing
+    giftStudentIds.value = giftStudentIds.value.filter(id => !existing.has(id))
+    if (checkedStudents.value.some(id => existing.has(id))) {
+      checkedStudents.value = checkedStudents.value.filter(id => !existing.has(id))
+      return toast.warning('部分学生已点名，已更新名单，请重新核对')
+    }
+    if (!checkedStudents.value.length) return
   } catch (error) {
-    if (date === selectedDate.value && selectedCourse.value?.id === course.id) toast.error(error.message || '点名记录检查失败')
+    if (requestId === rosterRequestId) toast.error(error.message || '点名记录检查失败')
     return
+  } finally {
+    if (requestId === rosterRequestId) checking.value = false
   }
   attendanceHours.value = Number(course.hoursPerClass ?? 1)
   attendanceHoursEdited.value = false
@@ -429,9 +462,6 @@ async function loadOccurrencesForDate() {
   dataError.value = false
   dayCourses.value = []
   selectedCourseId.value = ''
-  courseStudents.value = []
-  checkedStudents.value = []
-  giftStudentIds.value = []
   try {
     const rows = await getCourseOccurrences(date, date)
     if (requestId !== occurrenceRequestId) return
@@ -477,6 +507,7 @@ onMounted(() => {
 onUnmounted(() => {
   dataRequestId++
   occurrenceRequestId++
+  rosterRequestId++
   historyRequestId++
   clearTimeout(midnightTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
@@ -513,7 +544,8 @@ const selectedCourse = computed(() => {
 })
 
 const sortedCourseStudents = computed(() => {
-  return [...courseStudents.value].sort((a, b) => getRemainingHours(a) - getRemainingHours(b))
+  return [...courseStudents.value].sort((a, b) =>
+    Number(attendedIds.value.has(a.id)) - Number(attendedIds.value.has(b.id)) || getRemainingHours(a) - getRemainingHours(b))
 })
 
 const filteredCourses = computed(() => {
@@ -547,21 +579,32 @@ function getStudentNames(studentIds) {
   }).filter(Boolean).join('、')
 }
 
-function loadCourseStudents() {
-  if (!selectedCourse.value) {
-    courseStudents.value = []
-    return
-  }
-  courseStudents.value = (selectedCourse.value.studentIds || [])
-    .map(id => students.value.find(s => s.id === id))
-    .filter(Boolean)
-    .filter(s => s.status === 'active')
-  checkedStudents.value = [...courseStudents.value.map(s => s.id)]
+watch(selectedCourseId, loadCourseStudents)
+
+async function loadCourseStudents() {
+  const requestId = ++rosterRequestId
+  const course = selectedCourse.value
+  checking.value = false
+  showConfirmModal.value = false
+  rosterError.value = false
+  rosterLoading.value = !!course
+  checkedStudents.value = []
   giftStudentIds.value = []
+  if (!course) return
+  try {
+    const existing = await readAttendedIds(course, selectedDate.value)
+    if (requestId !== rosterRequestId) return
+    attendedIds.value = existing
+    selectAll()
+  } catch {
+    if (requestId === rosterRequestId) rosterError.value = true
+  } finally {
+    if (requestId === rosterRequestId) rosterLoading.value = false
+  }
 }
 
 function selectAll() {
-  checkedStudents.value = courseStudents.value.map(s => s.id)
+  checkedStudents.value = [...pendingIds.value]
 }
 
 function deselectAll() {
@@ -590,9 +633,6 @@ async function submitAttendance() {
       toast.error('该课次已变更或移交，请重新选择')
       showConfirmModal.value = false
       await loadOccurrencesForDate()
-      selectedCourseId.value = ''
-      courseStudents.value = []
-      checkedStudents.value = []
       return
     }
     if (checkedStudents.value.some(id => !freshCourse.studentIds.includes(id))) {
@@ -636,14 +676,15 @@ async function submitAttendance() {
     filterMonth.value = selectedDate.value.slice(0, 7)
     await loadHistory()
 
-    loadCourseStudents()
-    checkedStudents.value = []
-    giftStudentIds.value = []
+    if (date === selectedDate.value && selectedCourse.value?.id === occurrenceId) await loadCourseStudents()
     if (refreshFailed) toast.warning('点名已成功，学生资料刷新失败，请稍后重试')
     else if (historyError.value) toast.warning('点名已成功，点名记录刷新失败，请稍后重试')
     else toast.success('点名成功！已扣除对应课时。')
   } catch (err) {
     toast.error(err.message || '点名失败')
+    if (err.status === 409 && date === selectedDate.value && selectedCourse.value?.id === occurrenceId) {
+      await loadCourseStudents()
+    }
   } finally {
     submitting.value = false
   }
@@ -694,7 +735,7 @@ async function confirmDeleteStudents() {
     let refreshFailed = false
     try { students.value = await getStudents() || [] }
     catch { refreshFailed = true }
-    loadCourseStudents()
+    await loadCourseStudents()
 
     if (refreshFailed) toast.warning('撤销已成功，学生资料刷新失败，请稍后重试')
     else if (historyError.value) toast.warning('撤销已成功，点名记录刷新失败，请稍后重试')
@@ -867,6 +908,16 @@ async function confirmDeleteStudents() {
 
 .student-item:has(input:checked) {
   background: rgba(65, 120, 185, 0.1);
+}
+
+.student-item:has(input:disabled) {
+  cursor: default;
+}
+
+.attended-label {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
 }
 
 .student-item.student-insufficient {

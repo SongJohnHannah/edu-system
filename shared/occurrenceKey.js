@@ -10,3 +10,8 @@ export function occurrenceKey(courseId, originalDate, scheduleSlot = PRIMARY_SLO
   const key = `${courseId}:${originalDate}`
   return scheduleSlot > PRIMARY_SLOT ? `${key}:${scheduleSlot}` : key
 }
+
+// 同一课次可有多条点名记录。旧记录没有原上课日期时沿用实际日期。
+export function attendanceOccurrenceKey({ courseId, date, originalDate, scheduleSlot }) {
+  return `${date}:${occurrenceKey(courseId, originalDate || date, scheduleSlot)}`
+}

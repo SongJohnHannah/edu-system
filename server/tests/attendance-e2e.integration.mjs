@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs'
 import mysql from 'mysql2/promise'
 import { chromium, expect } from '@playwright/test'
 import { addDays, weekStartOf } from '../src/utils/scheduleDates.js'
+import { verifyAttendanceBatches } from './helpers/attendanceBatches.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 if (process.env.TEST_ISOLATED_MYSQL !== '1' || process.env.DB_HOST !== '127.0.0.1' || process.env.DB_PORT !== '3307') {
@@ -179,6 +180,7 @@ try {
     body: JSON.stringify(payload)
   })
   const scheduleEndpoint = 'courses/course-1/secondary-schedule'
+  await verifyAttendanceBatches({ page, base, post, pool, date, weekday })
   const secondStart = '10:30'
   const secondEnd = '12:00'
   const overlapping = await post(scheduleEndpoint, { weekday, startTime: '09:30' })

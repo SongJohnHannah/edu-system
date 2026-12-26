@@ -168,6 +168,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import NavIcon from '../components/NavIcon.vue'
 import { getStudents, getTeachers, getCourseOccurrences, getTrialBookings, getAllAttendance } from '../utils/storage'
+import { attendanceOccurrenceKey } from '../../shared/occurrenceKey.js'
 import { useToast } from '../composables/useToast.js'
 import { useAuthStore } from '../stores/auth.js'
 
@@ -257,13 +258,13 @@ const todayUsedHours = computed(() => {
 
 // 今日点名次数
 const todayAttendanceCount = computed(() => {
-  return attendance.value.filter(r => r.date === todayStr.value).length
+  return new Set(attendance.value.filter(r => r.date === todayStr.value).map(attendanceOccurrenceKey)).size
 })
 
 // 本月点名次数
 const thisMonthAttendanceCount = computed(() => {
   const thisMonth = todayStr.value.slice(0, 7)
-  return attendance.value.filter(r => r.date && r.date.startsWith(thisMonth)).length
+  return new Set(attendance.value.filter(r => r.date?.startsWith(thisMonth)).map(attendanceOccurrenceKey)).size
 })
 
 // 课时预警学生

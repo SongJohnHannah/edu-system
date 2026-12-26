@@ -32,7 +32,8 @@ try {
       else if (url.pathname.endsWith('/courses/occurrences')) result = occurrences
       else if (url.pathname.endsWith('/attendance') && request.method() === 'GET') {
         if (url.searchParams.has('originalDate')) lookups.push(Object.fromEntries(url.searchParams))
-        result = { data: savedRecord && !url.searchParams.has('originalDate') ? [savedRecord] : [], hasMore: false }
+        const original = url.searchParams.get('originalDate')
+        result = { data: savedRecord && (!original || savedRecord.originalDate === original) ? [savedRecord] : [], hasMore: false }
       } else if (url.pathname.endsWith('/attendance') && request.method() === 'POST') {
         submitted = request.postDataJSON()
         savedRecord = { id: 'a1', ...submitted, courseName: '阅读课', teacherName: '林老师', startTime: '11:00', endTime: '12:00',
@@ -63,7 +64,8 @@ try {
       const confirm = page.locator('.modal').filter({ has: page.getByRole('heading', { name: '确认点名' }) })
       await confirm.getByRole('button', { name: '确认点名' }).click()
       await page.locator('.history-item').getByText('11:00—12:00').waitFor({ state: 'visible' })
-      if (lookups.length !== 1 || lookups[0].courseId !== 'c1' || lookups[0].originalDate !== movedOriginal ||
+      await form.getByText('本课次已全部点名').waitFor()
+      if (!lookups.length || lookups.some(query => query.courseId !== 'c1' || query.originalDate !== movedOriginal || query.scheduleSlot !== '1') ||
           submitted?.courseId !== 'c1' || submitted.originalDate !== movedOriginal || submitted.studentIds.join() !== 's2') {
         throw new Error(`${width}px 点名未关联第二节实际课次`)
       }

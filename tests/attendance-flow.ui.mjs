@@ -140,9 +140,9 @@ try {
         throw new Error(`${width}px 管理员误显示教师专用点名筛选`)
       }
       if (await form.getByRole('button', { name: /确认点名/ }).isEnabled()) throw new Error(`${width}px ${role} 点名成功后仍默认选中学生`)
-      await form.getByRole('button', { name: '全选', exact: true }).click()
-      await form.getByRole('button', { name: /确认点名/ }).click()
-      await page.getByText('该课次已经点名').first().waitFor({ state: 'visible' })
+      await form.getByText('本课次已全部点名').waitFor({ state: 'visible' })
+      if (await form.locator('.student-item input:disabled').count() !== 2) throw new Error('已点名学生仍能勾选')
+      if (await form.getByRole('button', { name: '全选', exact: true }).count()) throw new Error('全班已点仍能全选')
       if (writes.length !== 1) throw new Error(`${width}px ${role} 重复点名仍发送写请求`)
       students[0].name = '改名学生甲'
       await page.reload()

@@ -1,6 +1,6 @@
 import { listOccurrences, iso, addDays, weekStartOf } from './scheduleService.js'
 import pool from '../config/database.js'
-import { occurrenceKey, PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
+import { attendanceOccurrenceKey, occurrenceKey, PRIMARY_SLOT } from '../../../shared/occurrenceKey.js'
 
 function validateRange(start, end) {
   const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && iso(new Date(`${value}T12:00:00`)) === value
@@ -29,8 +29,19 @@ async function attendanceByTeacher(start, end) {
     }
   }
 
-  const totals = new Map()
+  const lessons = new Map()
   for (const row of attendance) {
+    const key = attendanceOccurrenceKey({
+      courseId: row.course_id, date: iso(row.date), originalDate: row.original_date && iso(row.original_date),
+      scheduleSlot: row.additional_schedule_id
+    })
+    // 补点不增加授课次数。各批扣课不同时，按仍有效的最短课时计算教师工作量。
+    const previous = lessons.get(key)
+    if (!previous || Number(row.hours_deducted ?? 1) < Number(previous.hours_deducted ?? 1)) lessons.set(key, row)
+  }
+
+  const totals = new Map()
+  for (const row of lessons.values()) {
     const teacherId = row.teaching_teacher_id || (row.original_date
       ? occurrenceTeachers.get(occurrenceKey(row.course_id, iso(row.original_date), row.additional_schedule_id)) || row.recorded_by
       : legacyDateTeachers.get(`${row.course_id}:${iso(row.date)}`) || row.recorded_by)

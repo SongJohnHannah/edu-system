@@ -109,10 +109,14 @@ export async function create(data, teacherScope, user) {
     if (data.studentIds.some(id => !occurrence.studentIds.includes(id))) fail('点名名单只能包含正式课程学生')
     const [studentRows] = await conn.execute(`SELECT id, name FROM students WHERE id IN (${data.studentIds.map(() => '?').join(',')})`, data.studentIds)
     const studentNames = Object.fromEntries(studentRows.map(row => [row.id, row.name]))
-    const [duplicates] = await conn.execute(`SELECT id FROM attendance WHERE course_id = ? AND date = ? AND additional_schedule_id = ?
-      AND (original_date = ? OR original_date IS NULL) AND voided_at IS NULL LIMIT 1 FOR UPDATE`,
+    // 分批点名只检查各批次仍有效的学生。部分撤销后 original_student_ids 仍保留原名单。
+    const [batches] = await conn.execute(`SELECT student_ids FROM attendance WHERE course_id = ? AND date = ? AND additional_schedule_id = ?
+      AND (original_date = ? OR original_date IS NULL) AND voided_at IS NULL FOR UPDATE`,
     [data.courseId, data.date, scheduleSlot, occurrence.originalDate])
-    if (duplicates.length) fail('该课次已经点名', 409)
+    const attended = new Set(batches.flatMap(row => idsOf(row.student_ids)))
+    if (data.studentIds.some(id => attended.has(id))) {
+      fail('所选学生中有人在该课次已经点名，如需重新点名，请先在点名记录中撤销', 409)
+    }
     const id = generateId()
     await conn.execute(
       `INSERT INTO attendance (id, course_id, date, original_date, additional_schedule_id, student_ids, gift_student_ids,

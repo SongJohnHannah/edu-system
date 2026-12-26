@@ -30,8 +30,11 @@ function storage(t, hour, minute = 0) {
       if (sql.startsWith('SELECT * FROM courses WHERE id') || sql.startsWith('SELECT archived_at, is_test FROM courses')) {
         return [data.courses.filter(course => course.id === params[0])]
       }
-      if (sql.startsWith('SELECT id FROM attendance')) return [data.attendance.filter(row =>
-        row.course_id === params[0] && row.date === params[1] && row.additional_schedule_id === params[2] && row.original_date === params[3])]
+      if (sql.startsWith('SELECT student_ids FROM attendance')) {
+        assert.match(sql, /voided_at IS NULL FOR UPDATE/)
+        return [data.attendance.filter(row => !row.voided_at && row.course_id === params[0] && row.date === params[1]
+          && row.additional_schedule_id === params[2] && (row.original_date === params[3] || row.original_date === null))]
+      }
       if (sql.startsWith('INSERT INTO attendance')) {
         const columns = ['id', 'course_id', 'date', 'original_date', 'additional_schedule_id', 'student_ids', 'gift_student_ids',
           'hours_deducted', 'recorded_by', 'is_test', 'course_name_snapshot', 'teacher_name_snapshot', 'student_names_snapshot',
@@ -95,6 +98,25 @@ test('attendance accepts a custom deduction without changing the course default'
       assert.equal(data.usedHours, Number(hours))
     })
   }
+})
+
+test('only remaining students may join a later batch, including after partial reversal', async t => {
+  const { data } = storage(t, 16)
+  const course = await courses.create(input)
+  data.courses[0].student_ids = JSON.stringify(['s1', 's2', 's3', 's4', 's5'])
+  const mark = (studentIds, hoursDeducted) => attendance.create({
+    courseId: course.id, date: '2026-10-09', studentIds, hoursDeducted
+  }, 't1', { username: 'teacher1' })
+  await mark(['s1', 's2', 's3'], 2)
+  await assert.rejects(mark(['s3', 's4'], 4), { status: 409 })
+  await mark(['s4', 's5'], 4)
+  await assert.rejects(mark(['s1'], 1), { status: 409 })
+  await assert.rejects(mark(['s5'], 1), { status: 409 })
+  assert.equal(data.usedHours, 14)
+  assert.equal(data.records.length, 5)
+  data.attendance[0].student_ids = ['s2', 's3']
+  await mark(['s1'], 2)
+  await assert.rejects(mark(['s1'], 2), { status: 409 })
 })
 
 test('attendance rejects invalid custom hours before accessing the database', async t => {

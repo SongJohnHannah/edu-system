@@ -34,7 +34,8 @@ try {
         { id: `c2:${activeDate}`, courseId: 'c2', date: activeDate, name: '数学课', teacherId: 't2', teacherName: '陈老师', startTime: '11:00', endTime: '12:00', studentIds: ['s3'], trialCount: 0 }
       ]
       if (pathname.endsWith('/attendance')) payload = { data: [
-        { id: 'a1', date: activeDate, courseId: 'c1', studentIds: ['s1', 's3'], hoursDeducted: 1.5 }
+        { id: 'a1', date: activeDate, courseId: 'c1', studentIds: ['s1'], hoursDeducted: 1 },
+        { id: 'a2', date: activeDate, courseId: 'c1', studentIds: ['s3'], hoursDeducted: 2 }
       ], hasMore: false }
       if (pathname.endsWith('/trial-bookings')) payload = [
         { id: 'b1', date: activeDate, status: 'active', studentName: '试听学生', teacherName: '林老师', startTime: '09:00', endTime: '10:00', courseName: '阅读课' }
@@ -63,8 +64,8 @@ try {
       }
       if (!await page.locator('.warning-list').getByText('学生甲').isVisible()) throw new Error(`${width}px ${role}: 课时预警遗漏`)
       if (await page.locator('.warning-list').getByText('试听学生').count()) throw new Error(`${width}px ${role}: 待报名学生误入课时预警`)
-      const addTeacher = page.locator('.action-card').filter({ hasText: '添加教师' })
-      if (role === 'admin' ? !await addTeacher.count() : await addTeacher.count()) throw new Error(`${width}px ${role}: 教师快捷入口权限错误`)
+      const library = page.locator('.action-card[href="/library"]').filter({ hasText: '图书馆' })
+      if (role === 'admin' ? !await library.count() : await library.count()) throw new Error(`${width}px ${role}: 图书馆快捷入口权限错误`)
       activeDate = tomorrow
       const midnightRefresh = page.waitForRequest(request => request.url().includes('/courses/occurrences?') && request.url().includes(`start=${tomorrow}`), { timeout: 3000 })
       await page.clock.fastForward(16 * 60 * 60 * 1000 + 1000)
